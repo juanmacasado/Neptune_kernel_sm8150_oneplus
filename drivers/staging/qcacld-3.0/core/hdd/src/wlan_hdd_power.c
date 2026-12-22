@@ -1291,6 +1291,7 @@ hdd_suspend_wlan(void)
 		return -EAGAIN;
 
 	hdd_set_wlan_suspended(hdd_ctx, true);
+	atomic_set(&hdd_ctx->wow_tx_grace_armed, 0);
 
 	hdd_configure_sar_sleep_index(hdd_ctx);
 
@@ -1372,6 +1373,7 @@ static int hdd_resume_wlan(void)
 
 	if (screen_low_power) {
 		WRITE_ONCE(hdd_ctx->last_wow_resume_jiffies, jiffies);
+		atomic_set(&hdd_ctx->wow_tx_grace_armed, 1);
 		if (hdd_ctx->parent_dev)
 			pm_wakeup_dev_event(hdd_ctx->parent_dev,
 					    HDD_WOW_DATA_COALESCE_MS, false);
