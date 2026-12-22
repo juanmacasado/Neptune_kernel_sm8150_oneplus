@@ -1192,46 +1192,6 @@ static void hdd_update_conn_state_mask(struct hdd_adapter *adapter,
 		*conn_state_mask |= (1 << adapter->vdev_id);
 }
 
-#if IS_ENABLED(CONFIG_DRM_PANEL_SAMSUNG_ONEPLUS_DSC)
-static void hdd_reset_panel_modulated_dtim(struct hdd_context *hdd_ctx,
-					   wlan_net_dev_ref_dbgid dbgid)
-{
-	struct hdd_adapter *adapter = NULL, *next_adapter = NULL;
-
-	mutex_lock(&hdd_ctx->panel_offload_lock);
-	if (!hdd_ctx->panel_offload_active)
-		goto out;
-
-	if (hdd_ctx->psoc) {
-		hdd_for_each_adapter_dev_held_safe(hdd_ctx, adapter,
-						   next_adapter, dbgid) {
-			struct wlan_objmgr_vdev *vdev;
-
-			if (wlan_hdd_validate_vdev_id(adapter->vdev_id) ||
-			    adapter->device_mode != QDF_STA_MODE) {
-				hdd_adapter_dev_put_debug(adapter, dbgid);
-				continue;
-			}
-
-			vdev = hdd_objmgr_get_vdev(adapter);
-			if (vdev) {
-				if (ucfg_pmo_is_vdev_connected(vdev)) {
-					ucfg_pmo_config_modulated_dtim(vdev, 1);
-					ucfg_pmo_config_sta_ps_inactivity_time(vdev, false);
-				}
-				hdd_objmgr_put_vdev(vdev);
-			}
-
-			hdd_adapter_dev_put_debug(adapter, dbgid);
-		}
-	}
-
-	hdd_ctx->panel_offload_active = false;
-out:
-	mutex_unlock(&hdd_ctx->panel_offload_lock);
-}
-#endif
-
 /**
  * hdd_set_wlan_suspended() - Track system suspend of the wlan hardware
  * @hdd_ctx: HDD context
@@ -1277,6 +1237,7 @@ hdd_suspend_wlan(void)
 	QDF_STATUS status;
 	struct hdd_adapter *adapter = NULL, *next_adapter = NULL;
 	uint32_t conn_state_mask = 0;
+	bool skip_offloads = false;
 
 	hdd_info("WLAN being suspended by OS");
 
@@ -1291,6 +1252,10 @@ hdd_suspend_wlan(void)
 			 cds_get_driver_state());
 		return -EINVAL;
 	}
+
+#if IS_ENABLED(CONFIG_DRM_PANEL_SAMSUNG_ONEPLUS_DSC)
+	skip_offloads = READ_ONCE(hdd_ctx->panel_offload_active);
+#endif
 
 	hdd_for_each_adapter_dev_held_safe(hdd_ctx, adapter, next_adapter,
 					   NET_DEV_HOLD_SUSPEND_WLAN) {
@@ -1307,18 +1272,16 @@ hdd_suspend_wlan(void)
 					     WLAN_STOP_ALL_NETIF_QUEUE,
 					     WLAN_CONTROL_PATH);
 
-		if (adapter->device_mode == QDF_STA_MODE)
-			status = hdd_enable_default_pkt_filters(adapter);
+		if (!skip_offloads) {
+			if (adapter->device_mode == QDF_STA_MODE)
+				status = hdd_enable_default_pkt_filters(adapter);
 
-		/* Configure supported OffLoads */
-		hdd_enable_host_offloads(adapter, pmo_apps_suspend);
+			/* Configure supported OffLoads */
+			hdd_enable_host_offloads(adapter, pmo_apps_suspend);
+		}
 		hdd_update_conn_state_mask(adapter, &conn_state_mask);
 		hdd_adapter_dev_put_debug(adapter, NET_DEV_HOLD_SUSPEND_WLAN);
 	}
-
-#if IS_ENABLED(CONFIG_DRM_PANEL_SAMSUNG_ONEPLUS_DSC)
-	hdd_reset_panel_modulated_dtim(hdd_ctx, NET_DEV_HOLD_SUSPEND_WLAN);
-#endif
 
 	status = ucfg_pmo_psoc_user_space_suspend_req(hdd_ctx->psoc,
 						      QDF_SYSTEM_SUSPEND);
@@ -1344,6 +1307,10 @@ static int hdd_resume_wlan(void)
 	struct hdd_context *hdd_ctx;
 	struct hdd_adapter *adapter, *next_adapter = NULL;
 	QDF_STATUS status;
+	bool keep_offloads = false;
+#if IS_ENABLED(CONFIG_DRM_PANEL_SAMSUNG_ONEPLUS_DSC)
+	bool screen_low_power;
+#endif
 
 	hdd_info("WLAN being resumed by OS");
 
@@ -1359,6 +1326,13 @@ static int hdd_resume_wlan(void)
 		return -EINVAL;
 	}
 
+#if IS_ENABLED(CONFIG_DRM_PANEL_SAMSUNG_ONEPLUS_DSC)
+	screen_low_power =
+		atomic_read(&hdd_ctx->panel_state) != MSM_DPU_PANEL_ON;
+	keep_offloads = screen_low_power &&
+			READ_ONCE(hdd_ctx->panel_offload_active);
+#endif
+
 	hdd_set_wlan_suspended(hdd_ctx, false);
 	hdd_wlan_suspend_resume_event(HDD_WLAN_EARLY_RESUME);
 
@@ -1372,7 +1346,8 @@ static int hdd_resume_wlan(void)
 		}
 
 		/* Disable supported OffLoads */
-		hdd_disable_host_offloads(adapter, pmo_apps_resume);
+		if (!keep_offloads)
+			hdd_disable_host_offloads(adapter, pmo_apps_resume);
 
 		/* wake the tx queues */
 		hdd_debug("Enabling queues for dev mode %s",
@@ -1381,7 +1356,7 @@ static int hdd_resume_wlan(void)
 					WLAN_WAKE_ALL_NETIF_QUEUE,
 					WLAN_CONTROL_PATH);
 
-		if (adapter->device_mode == QDF_STA_MODE)
+		if (!keep_offloads && adapter->device_mode == QDF_STA_MODE)
 			status = hdd_disable_default_pkt_filters(adapter);
 
 		hdd_adapter_dev_put_debug(adapter, NET_DEV_HOLD_RESUME_WLAN);
@@ -1396,8 +1371,7 @@ static int hdd_resume_wlan(void)
 	hdd_configure_sar_resume_index(hdd_ctx);
 
 #if IS_ENABLED(CONFIG_DRM_PANEL_SAMSUNG_ONEPLUS_DSC)
-	hdd_reset_panel_modulated_dtim(hdd_ctx, NET_DEV_HOLD_RESUME_WLAN);
-	if (atomic_read(&hdd_ctx->panel_state) != MSM_DPU_PANEL_ON)
+	if (READ_ONCE(hdd_ctx->panel_offload_active) != screen_low_power)
 		queue_work(system_freezable_wq, &hdd_ctx->panel_work);
 #endif
 
@@ -3025,7 +2999,7 @@ static void wlan_hdd_panel_work(struct work_struct *work)
 		hdd_adapter_dev_put_debug(adapter, NET_DEV_HOLD_SUSPEND_WLAN);
 	}
 
-	hdd_ctx->panel_offload_active = screen_low_power;
+	WRITE_ONCE(hdd_ctx->panel_offload_active, screen_low_power);
 out:
 	mutex_unlock(&hdd_ctx->panel_offload_lock);
 	osif_psoc_sync_op_stop(psoc_sync);
