@@ -1478,7 +1478,11 @@ static int rot_probe(struct platform_device *pdev)
 	set_bit(V4L2_FL_QUIRK_INVERTED_CROP, &vdev->flags);
 	video_set_drvdata(vdev, rot);
 
-	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
+	/*
+	 * Stay above the nodes of the camera and the codec: their numbers must
+	 * not depend on which driver probes first. The HAL looks up to 63.
+	 */
+	ret = video_register_device(vdev, VFL_TYPE_VIDEO, 34);
 	if (ret)
 		goto err_disable_pm;
 
