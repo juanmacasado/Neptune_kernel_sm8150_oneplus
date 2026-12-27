@@ -1020,6 +1020,13 @@ static int q6voice_apply_settings(enum q6voice_mode mode)
 
 	for (i = 0; i < Q6VOICE_NUM_CONTROLS; i++) {
 		ret = q6voice_apply_control(mode, i, &q6voice_settings[mode][i]);
+		/* A wrong volume is better than a call left paused and silent. */
+		if (ret && i == Q6VOICE_RX_GAIN && ret != -ETIMEDOUT && ret != -ENODEV) {
+			pr_warn_ratelimited("voice %#x: volume step %u not applied: %pe\n",
+					    q6voice_modes[mode].vsid,
+					    q6voice_settings[mode][i].value, ERR_PTR(ret));
+			continue;
+		}
 		if (ret && (i == Q6VOICE_TX_MUTE || q6voice_settings[mode][i].value))
 			return ret;
 	}
