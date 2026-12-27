@@ -23,6 +23,7 @@
 #include <linux/of_platform.h>
 #include <linux/oneplus/guacamole.h>
 #include <linux/oneplus/boot_mode.h>
+#include <linux/oneplus/sensor_proc.h>
 #include <linux/platform_device.h>
 #include <linux/proc_fs.h>
 #include <linux/regulator/consumer.h>
@@ -109,6 +110,7 @@ struct samsung_oneplus_dsc;
 struct samsung_oneplus_sensor_chan {
 	struct proc_dir_entry *dir;
 	struct input_dev *input;
+	struct samsung_oneplus_dsc *screen_panel;
 	bool report_enabled;
 };
 
@@ -130,6 +132,12 @@ enum samsung_oneplus_legacy_power {
 	SAMSUNG_ONEPLUS_POWER_ON,
 	SAMSUNG_ONEPLUS_POWER_DOZE,
 	SAMSUNG_ONEPLUS_POWER_DOZE_SUSPEND,
+};
+
+enum samsung_oneplus_screen_event {
+	SAMSUNG_ONEPLUS_SCREEN_OFF,
+	SAMSUNG_ONEPLUS_SCREEN_ON,
+	SAMSUNG_ONEPLUS_SCREEN_AOD,
 };
 
 enum samsung_oneplus_esd_state {
@@ -191,6 +199,8 @@ struct samsung_oneplus_dsc {
 	struct samsung_oneplus_sensor_chan dc_sensor;
 	struct samsung_oneplus_sensor_chan fps_sensor;
 	struct samsung_oneplus_sensor_chan bl_sensor;
+	struct samsung_oneplus_sensor_chan screen_sensor;
+	enum samsung_oneplus_screen_event screen_state;
 	enum samsung_oneplus_hbm_state hbm_state;
 	enum samsung_oneplus_oscillator oscillator;
 	enum samsung_oneplus_seed_mode selected_seed;
@@ -375,10 +385,27 @@ static void samsung_oneplus_publish_power_state(struct samsung_oneplus_dsc *ctx,
 		[MSM_DPU_PANEL_DOZE_LP1] = SAMSUNG_ONEPLUS_POWER_DOZE,
 		[MSM_DPU_PANEL_DOZE_LP2] = SAMSUNG_ONEPLUS_POWER_DOZE_SUSPEND,
 	};
+	static const enum samsung_oneplus_screen_event screen_event[] = {
+		[MSM_DPU_PANEL_OFF] = SAMSUNG_ONEPLUS_SCREEN_OFF,
+		[MSM_DPU_PANEL_ON] = SAMSUNG_ONEPLUS_SCREEN_ON,
+		[MSM_DPU_PANEL_DOZE_LP1] = SAMSUNG_ONEPLUS_SCREEN_AOD,
+		[MSM_DPU_PANEL_DOZE_LP2] = SAMSUNG_ONEPLUS_SCREEN_AOD,
+	};
+	enum samsung_oneplus_screen_event event = screen_event[state];
 
-	if (READ_ONCE(ctx->power_state) != state)
-		WRITE_ONCE(ctx->legacy_power, legacy_power[state]);
-	WRITE_ONCE(ctx->power_state, state);
+	scoped_guard(mutex, &ctx->io_lock) {
+		if (READ_ONCE(ctx->power_state) != state)
+			WRITE_ONCE(ctx->legacy_power, legacy_power[state]);
+		WRITE_ONCE(ctx->power_state, state);
+		if (!ctx->prepared &&
+		    (!msm_dsi_has_boot_link(ctx->dsi->host) ||
+		     ctx->supply_votes != BIT(ARRAY_SIZE(samsung_oneplus_dsc_supplies)) - 1))
+			event = SAMSUNG_ONEPLUS_SCREEN_OFF;
+		if (ctx->screen_state != event) {
+			ctx->screen_state = event;
+			samsung_oneplus_sensor_report(&ctx->screen_sensor, event);
+		}
+	}
 	samsung_oneplus_panel_notify_power(state);
 	samsung_oneplus_queue_esd(ctx);
 }
@@ -3983,6 +4010,7 @@ static void samsung_oneplus_dsc_adopt_boot_supplies(struct samsung_oneplus_dsc *
 			return;
 		}
 	}
+	ctx->screen_state = SAMSUNG_ONEPLUS_SCREEN_ON;
 }
 
 static u32 oplus_display_seed(void);
@@ -4498,6 +4526,22 @@ static ssize_t samsung_oneplus_sensor_enable_read(struct file *file,
 	return simple_read_from_buffer(user_buf, count, ppos, page, len);
 }
 
+static void samsung_oneplus_sensor_set_enabled(struct samsung_oneplus_sensor_chan *chan,
+					       bool enable)
+{
+	struct samsung_oneplus_dsc *ctx = chan->screen_panel;
+
+	if (!ctx) {
+		WRITE_ONCE(chan->report_enabled, enable);
+		return;
+	}
+
+	guard(mutex)(&ctx->io_lock);
+	WRITE_ONCE(chan->report_enabled, enable);
+	if (enable)
+		samsung_oneplus_sensor_report(chan, ctx->screen_state);
+}
+
 static ssize_t samsung_oneplus_sensor_enable_write(struct file *file,
 						   const char __user *buffer,
 						   size_t count, loff_t *ppos)
@@ -4511,10 +4555,8 @@ static ssize_t samsung_oneplus_sensor_enable_write(struct file *file,
 	if (copy_from_user(buf, buffer, len))
 		return -EFAULT;
 
-	if (buf[0] == '0')
-		WRITE_ONCE(chan->report_enabled, false);
-	else if (buf[0] == '1')
-		WRITE_ONCE(chan->report_enabled, true);
+	if (buf[0] == '0' || buf[0] == '1')
+		samsung_oneplus_sensor_set_enabled(chan, buf[0] == '1');
 
 	return count;
 }
@@ -4551,6 +4593,10 @@ static void samsung_oneplus_remove_sensor_proc(void *data)
 {
 	struct samsung_oneplus_dsc *ctx = data;
 
+	if (ctx->screen_sensor.dir) {
+		remove_proc_entry("screen_state_enable", ctx->screen_sensor.dir);
+		remove_proc_entry("brightness_event_num", ctx->screen_sensor.dir);
+	}
 	proc_remove(ctx->bl_sensor.dir);
 	proc_remove(ctx->fps_sensor.dir);
 	proc_remove(ctx->dc_sensor.dir);
@@ -4558,6 +4604,8 @@ static void samsung_oneplus_remove_sensor_proc(void *data)
 
 static void samsung_oneplus_init_sensor_proc(struct samsung_oneplus_dsc *ctx)
 {
+	struct proc_dir_entry *dir, *event_num;
+
 	ctx->dc_sensor.dir = proc_mkdir("dc_for_sensor", NULL);
 	if (ctx->dc_sensor.dir) {
 		proc_create_single_data("dc_status", 0444, ctx->dc_sensor.dir,
@@ -4592,6 +4640,30 @@ static void samsung_oneplus_init_sensor_proc(struct samsung_oneplus_dsc *ctx)
 		proc_create_data("brightness_enable", 0666, ctx->bl_sensor.dir,
 				 &samsung_oneplus_sensor_enable_ops,
 				 &ctx->bl_sensor);
+
+		/* The signed Android policy labels brightness_for_sensor. */
+		if (!proc_create_data("screen_state_event_num", 0444, ctx->bl_sensor.dir,
+				      &samsung_oneplus_sensor_event_num_ops,
+				      &ctx->screen_sensor) ||
+		    !proc_create_data("screen_state_enable", 0666, ctx->bl_sensor.dir,
+				      &samsung_oneplus_sensor_enable_ops,
+				      &ctx->screen_sensor))
+			return;
+
+		/* The calibration nodes live in the same directory. */
+		dir = oneplus_sensor_proc_dir();
+		if (!dir)
+			return;
+		event_num = proc_symlink("brightness_event_num", dir,
+					 "/proc/brightness_for_sensor/screen_state_event_num");
+		if (!event_num)
+			return;
+		if (!proc_symlink("screen_state_enable", dir,
+				  "/proc/brightness_for_sensor/screen_state_enable")) {
+			proc_remove(event_num);
+			return;
+		}
+		ctx->screen_sensor.dir = dir;
 	}
 }
 
@@ -6210,6 +6282,13 @@ static int samsung_oneplus_dsc_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		return dev_err_probe(dev, ret,
 				     "Failed to register brightness sensor input\n");
+
+	ret = samsung_oneplus_init_sensor_input(dev, &ctx->screen_sensor,
+						"oneplus,screen_state");
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "Failed to register screen state input\n");
+	ctx->screen_sensor.screen_panel = ctx;
 
 	samsung_oneplus_init_sensor_proc(ctx);
 	ret = devm_add_action_or_reset(dev, samsung_oneplus_remove_sensor_proc, ctx);

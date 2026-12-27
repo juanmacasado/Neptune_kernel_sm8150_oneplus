@@ -25,6 +25,7 @@
 #include <linux/of_platform.h>
 #include <linux/oneplus/boot_mode.h>
 #include <linux/oneplus/guacamole.h>
+#include <linux/oneplus/sensor_proc.h>
 #include <linux/platform_device.h>
 #include <linux/proc_fs.h>
 #include <linux/rtc.h>
@@ -1187,6 +1188,22 @@ static void __init project_info_init_oplus_version(struct project_info_state *st
 	proc_symlink("manifest", st->oplus_version_dir, manifest);
 }
 
+/*
+ * The sensor HAL reads the panel state and the calibration from the same
+ * directory. The panel can probe before or after this driver, so whoever comes
+ * first creates it, and it stays for the lifetime of the kernel.
+ */
+struct proc_dir_entry *oneplus_sensor_proc_dir(void)
+{
+	static DEFINE_MUTEX(lock);
+	static struct proc_dir_entry *dir;
+
+	guard(mutex)(&lock);
+	if (!dir)
+		dir = proc_mkdir("sensor", NULL);
+	return dir;
+}
+
 struct sensor_cali_node {
 	const char *name;
 	atomic_t value;
@@ -1263,7 +1280,7 @@ static void __init project_info_init_sensor_cali(struct project_info_state *st)
 	    (project == 19861 || project == 19863))
 		atomic_set(&als_cali_nodes[ALS_ROW_COE].value, 110);
 
-	st->sensor_dir = proc_mkdir("sensor", NULL);
+	st->sensor_dir = oneplus_sensor_proc_dir();
 	if (!st->sensor_dir)
 		return;
 
