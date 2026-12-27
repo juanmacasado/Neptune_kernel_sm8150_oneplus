@@ -543,7 +543,8 @@
 					trip = <&pm8150l_bcl_lvl0>;
 					cooling-device = <&cpu4 THERMAL_MAX_LIMIT
 							  THERMAL_MAX_LIMIT>,
-							 <&gpu 2 2>;
+							 <&gpu (THERMAL_MAX_LIMIT - 3)
+							 (THERMAL_MAX_LIMIT - 3)>;
 				};
 			};
 		};
@@ -568,7 +569,8 @@
 							  THERMAL_MAX_LIMIT>,
 							 <&cpu7 THERMAL_MAX_LIMIT
 							  THERMAL_MAX_LIMIT>,
-							 <&gpu 4 4>;
+							 <&gpu (THERMAL_MAX_LIMIT - 1)
+							 (THERMAL_MAX_LIMIT - 1)>;
 				};
 			};
 		};
