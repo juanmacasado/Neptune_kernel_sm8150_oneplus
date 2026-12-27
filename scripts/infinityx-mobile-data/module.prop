@@ -1,0 +1,6 @@
+id=infinityx_mobile_data
+name=Infinity-X mobile data for the OnePlus 7
+version=1
+versionCode=1
+author=juanmacasado
+description=Lets netmgrd bring up mobile data under the netlink rules of Linux 7.3. Needs the KernelSU Next driver of this kernel.

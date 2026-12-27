@@ -1,0 +1,3 @@
+allow vendor_netmgrd vendor_netmgrd netlink_route_socket nlmsg
+allowxperm vendor_netmgrd vendor_netmgrd netlink_route_socket nlmsg 0x10-0x7a
+allow hal_tetheroffload_default hal_tetheroffload_default netlink_route_socket nlmsg
