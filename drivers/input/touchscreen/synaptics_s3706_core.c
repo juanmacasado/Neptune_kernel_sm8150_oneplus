@@ -381,6 +381,9 @@ static void s3706_handle_gesture(struct s3706 *ts)
 
 	if (event[0] == S3706_HOLD_DOWN || event[0] == S3706_HOLD_UP) {
 		ts->tap_ns = 0;
+		/* The chip gives no position here: use the center of the sensor. */
+		ts->hold_x = 540;
+		ts->hold_y = 2062;
 		s3706_report_hold(ts, event[0] == S3706_HOLD_DOWN);
 		return;
 	}
