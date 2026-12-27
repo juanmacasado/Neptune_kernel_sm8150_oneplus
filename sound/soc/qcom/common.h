@@ -32,4 +32,19 @@ int qcom_snd_wcd_jack_setup(struct snd_soc_pcm_runtime *rtd,
 int qcom_snd_dp_jack_setup(struct snd_soc_pcm_runtime *rtd,
 			   struct snd_soc_jack *dp_jack, int id);
 
+#if IS_REACHABLE(CONFIG_SND_SOC_SDM845)
+bool sdm845_guacamole_receiver_powered(struct snd_soc_card *card);
+int sdm845_guacamole_receiver_set_power(struct snd_soc_card *card, bool enable);
+#else
+static inline bool sdm845_guacamole_receiver_powered(struct snd_soc_card *card)
+{
+	return false;
+}
+
+static inline int sdm845_guacamole_receiver_set_power(struct snd_soc_card *card, bool enable)
+{
+	return -ENODEV;
+}
+#endif
+
 #endif

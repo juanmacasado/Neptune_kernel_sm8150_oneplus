@@ -16,6 +16,7 @@
 #include <linux/unaligned.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
+#include "../qcom/common.h"
 #include "../qcom/qdsp6/q6afe.h"
 #include "../qcom/qdsp6/q6elliptic.h"
 
@@ -119,6 +120,7 @@ struct tfa9874 {
 	enum tfa9874_selection selection;
 	enum tfa9874_playback_state playback_state;
 	bool playback_enabled;
+	bool receiver_power;
 	bool base_boost_requested;
 	bool boost_requested;
 	bool reset_held;
@@ -872,7 +874,7 @@ static int tfa9874_dai_prepare(struct snd_pcm_substream *substream, struct snd_s
 	}
 	if (receiver) {
 		selected &= BIT(0);
-		if (!selected) {
+		if (!selected || !sdm845_guacamole_receiver_powered(rtd->card)) {
 			ret = -ENODATA;
 			goto powerdown;
 		}
@@ -943,9 +945,17 @@ static int tfa9874_control_mute(struct snd_soc_component *component)
 	return rtd ? tfa9874_power_down_group(rtd) : 0;
 }
 
+/*
+ * Audio HALs up to Infinity-X 4.2 select "receive" and enable the receiver
+ * supply with "Bob Regulator". Infinity-X 4.3 only selects "receiver" and
+ * leaves the supply to the kernel.
+ */
+#define TFA9874_PROFILE_RECEIVER_POWERED	(TFA9874_PROFILE_SPEAKER + 1)
+
 static const char * const tfa9874_profiles[] = {
 	[TFA9874_PROFILE_RECEIVER] = "receive",
 	[TFA9874_PROFILE_SPEAKER] = "speaker",
+	[TFA9874_PROFILE_RECEIVER_POWERED] = "receiver",
 };
 
 static SOC_ENUM_SINGLE_EXT_DECL(tfa9874_profile_enum, tfa9874_profiles);
@@ -957,7 +967,9 @@ static int tfa9874_profile_get(struct snd_kcontrol *kcontrol,
 	struct tfa9874 *tfa = snd_soc_component_get_drvdata(component);
 
 	snd_soc_dpcm_mutex_lock(component->card);
-	value->value.enumerated.item[0] = tfa->profile;
+	value->value.enumerated.item[0] =
+		tfa->profile == TFA9874_PROFILE_RECEIVER && tfa->receiver_power ?
+		TFA9874_PROFILE_RECEIVER_POWERED : tfa->profile;
 	snd_soc_dpcm_mutex_unlock(component->card);
 	return 0;
 }
@@ -968,16 +980,24 @@ static int tfa9874_profile_put(struct snd_kcontrol *kcontrol,
 	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
 	struct tfa9874 *tfa = snd_soc_component_get_drvdata(component);
 	unsigned int profile = value->value.enumerated.item[0];
-	bool changed;
+	bool changed, powered;
 	int ret = 0;
 
 	if (profile >= ARRAY_SIZE(tfa9874_profiles))
 		return -EINVAL;
+	powered = profile == TFA9874_PROFILE_RECEIVER_POWERED;
+	if (powered)
+		profile = TFA9874_PROFILE_RECEIVER;
 
 	snd_soc_dpcm_mutex_lock(component->card);
-	changed = tfa->profile != profile;
+	changed = tfa->profile != profile || tfa->receiver_power != powered;
 	if (changed)
 		ret = tfa9874_control_mute(component);
+	if (!ret && tfa->receiver_power != powered) {
+		ret = sdm845_guacamole_receiver_set_power(component->card, powered);
+		if (!ret)
+			tfa->receiver_power = powered;
+	}
 	if (!ret)
 		tfa->profile = profile;
 	snd_soc_dpcm_mutex_unlock(component->card);
