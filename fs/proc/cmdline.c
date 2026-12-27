@@ -3,6 +3,7 @@
 #include <linux/init.h>
 #include <linux/initrd.h>
 #include <linux/moduleparam.h>
+#include <linux/of.h>
 #include <linux/oneplus/boot_mode.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
@@ -14,6 +15,80 @@
 #include "internal.h"
 
 static const char *proc_command_line __ro_after_init;
+
+/*
+ * The GM1901 bootloader can repeat androidboot.mode, with "normal" or "reboot"
+ * next to "charger", and may leave out skip_initramfs. Android init has to see
+ * a single charger mode and the first-stage ramdisk to start offline charging.
+ * The startup reason dc_charger also occurs on ordinary boots, so ignore it.
+ */
+static char *__init charger_command_line(void)
+{
+	char *copy __free(kfree) = NULL;
+	char *cursor, *arg, *line, *p;
+	bool charger = false, skip = false, want = false;
+
+	if (!of_machine_is_compatible("oneplus,guacamoleb") ||
+	    !IS_ENABLED(CONFIG_INITRAMFS_IGNORE_SKIP_FLAG))
+		return NULL;
+	copy = kstrdup(saved_command_line, GFP_KERNEL);
+	if (!copy)
+		return NULL;
+
+	cursor = copy;
+	while ((arg = strsep(&cursor, " \t")) != NULL) {
+		/* Keep the literal independent of boot image flag patches. */
+		if (strstarts(arg, "skip_") && !strcmp(arg + 5, "initramfs")) {
+			if (skip)
+				return NULL;
+			skip = true;
+		} else if (!strcmp(arg, "want_initramfs")) {
+			if (want)
+				return NULL;
+			want = true;
+		} else if (!strcmp(arg, "androidboot.mode=charger") ||
+			   !strcmp(arg, "androidboot.startupmode=charger")) {
+			charger = true;
+		} else if (!strcmp(arg, "androidboot.mode=normal") ||
+			   !strcmp(arg, "androidboot.mode=reboot")) {
+			continue;
+		} else if (strstarts(arg, "androidboot.mode=") ||
+			   strstarts(arg, "androidboot.force_normal_boot=") ||
+			   strstarts(arg, "androidboot.ftm_mode=ftm_") ||
+			   strstarts(arg, "androidboot.fastboot=") ||
+			   strstarts(arg, "androidboot.bootmode=") ||
+			   (strstarts(arg, "androidboot.recoveryreason=") &&
+			    strcmp(arg, "androidboot.recoveryreason=000")) ||
+			   (strstarts(arg, "androidboot.startupmode=") &&
+			    (strstr(arg, "recovery") || strstr(arg, "fastboot"))) ||
+			   !strcmp(arg, "recovery") || !strcmp(arg, "fastboot") ||
+			   !strcmp(arg, "fastbootd") || !strcmp(arg, "--") ||
+			   strchr(arg, '"')) {
+			return NULL;
+		}
+	}
+	if (!charger || (skip && want))
+		return NULL;
+
+	line = kasprintf(GFP_KERNEL,
+			 "%s androidboot.mode=charger androidboot.force_normal_boot=1",
+			 saved_command_line);
+	if (!line)
+		return NULL;
+	/* Blank out the earlier modes and keep the first-stage ramdisk. */
+	p = line;
+	while (p < line + saved_command_line_len) {
+		size_t len = strcspn(p, " \t");
+
+		if (len > strlen("androidboot.mode=") && strstarts(p, "androidboot.mode="))
+			memset(p, ' ', len);
+		else if (len == 14 && strstarts(p, "skip_") && strstarts(p + 5, "initramfs"))
+			memcpy(p, "want", 4);
+		p += len + 1;
+	}
+	pr_info("guacamoleb: explicit charger mode selected\n");
+	return line;
+}
 
 static const char *__init android_command_line(void)
 {
@@ -27,6 +102,9 @@ static const char *__init android_command_line(void)
 	if (initramfs_uses_android_root())
 		return saved_command_line;
 #endif
+	line = charger_command_line();
+	if (line)
+		return no_free_ptr(line);
 	if (IS_BUILTIN(CONFIG_ONEPLUS_BOOT_MODE) &&
 	    get_boot_mode() == MSM_BOOT_MODE__RECOVERY)
 		force = false;
