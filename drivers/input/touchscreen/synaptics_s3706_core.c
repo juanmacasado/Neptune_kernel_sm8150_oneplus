@@ -497,6 +497,10 @@ static int s3706_update_firmware(struct s3706 *ts, bool force)
 	const char *name;
 	int ret;
 
+	/* init asks for this on every boot: never replace firmware that works. */
+	if (!force && !ts->firmware_broken)
+		return 0;
+
 	ret = device_property_read_string(dev, "firmware-name", &name) ?:
 	      request_firmware(&fw, name, dev);
 	if (ret)
