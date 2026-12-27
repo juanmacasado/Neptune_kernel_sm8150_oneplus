@@ -742,12 +742,13 @@ static ssize_t __force_on_store(struct device *dev,
 	struct kgsl_device *device = dev_get_drvdata(dev);
 	int ret;
 
-	if (gmu_core_gpmu_isenabled(device))
-		return -EOPNOTSUPP;
-
 	ret = kstrtou32(buf, 0, &val);
 	if (ret)
 		return ret;
+
+	/* Nothing is ever forced on with a GMU, so turning it off is a no-op. */
+	if (gmu_core_gpmu_isenabled(device))
+		return val ? -EOPNOTSUPP : count;
 
 	kgsl_mutex_lock(&device->mutex);
 	ret = __force_on(device, flag, val);
