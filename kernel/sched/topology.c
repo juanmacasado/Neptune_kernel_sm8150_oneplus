@@ -282,8 +282,20 @@ static int sched_energy_aware_handler(const struct ctl_table *table, int write,
 {
 	int ret;
 
-	if (write && !capable(CAP_SYS_ADMIN))
-		return -EPERM;
+	/*
+	 * Android's power HAL runs without CAP_SYS_ADMIN and retries a failed
+	 * write twice a second.  Let it write the value that is already set.
+	 */
+	if (write && !has_capability_noaudit(current, CAP_SYS_ADMIN)) {
+		unsigned int value = sysctl_sched_energy_aware;
+		struct ctl_table same = *table;
+
+		same.data = &value;
+		ret = proc_dointvec_minmax(&same, write, buffer, lenp, ppos);
+		if (ret)
+			return ret;
+		return value == sysctl_sched_energy_aware ? 0 : -EPERM;
+	}
 
 	if (!sched_is_eas_possible(cpu_active_mask)) {
 		if (write) {
