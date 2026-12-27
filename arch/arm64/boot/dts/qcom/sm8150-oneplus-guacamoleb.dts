@@ -40,6 +40,7 @@
 
 	effect@3 {
 		qcom,waveform = [3e 3e 3e];
+		qcom,lra-period-us = <6667>;
 		qcom,brake-pattern = [01 00 00 00];
 	};
 

@@ -35,9 +35,7 @@ properties:
     description: External boost regulator on boards with a separate power stage.
 
   qcom,lra-period-us:
-    description:
-      Nominal resonant period of the actuator, used when the boot loader left
-      none in the PMIC.
+    description: Nominal resonant period of the actuator.
     minimum: 5
     maximum: 20475
 
@@ -87,9 +85,7 @@ patternProperties:
           maximum: 3
 
       qcom,lra-period-us:
-        description:
-          Period for this waveform, used when the boot loader left none in
-          the PMIC.
+        description: Period for this waveform.
         minimum: 5
         maximum: 20475
 

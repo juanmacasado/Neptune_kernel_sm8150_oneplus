@@ -59,6 +59,13 @@
 #define HAP_MAX_PERIOD_US	(4095 * HAP_RATE_STEP_US)
 #define HAP_GAIN_MAX		0x7fff
 #define HAP_SHORT_LIMIT		5
+#define HAP_BUFFER_LIMIT_US	20000
+#define HAP_HEAVY_CLICK		5
+/* Resonance of the guacamoleb motor, 4295 us, as stored in its PMIC. */
+#define HAP_MOTOR_TICKS		859
+#define HAP_MOTOR_TICKS_MIN	800
+#define HAP_MOTOR_TICKS_MAX	950
+#define HAP_BRIDGE_HOLD_US	1000
 
 struct hap_pattern {
 	u8 samples[HAP_MAX_SAMPLES];
@@ -71,7 +78,8 @@ struct hap_pattern {
 };
 
 struct hap_effect {
-	const struct hap_pattern *pattern;
+	/* Buffered playback when the pattern has a length. */
+	struct hap_pattern pattern;
 	u32 length;
 	u32 voltage;
 };
@@ -81,7 +89,8 @@ struct pm8150b_haptics {
 	struct regulator *supply;
 	struct regmap *map;
 	u32 base;
-	u32 period;
+	u32 nominal_period;
+	u32 ticks;
 	u32 voltage;
 	u32 rated_voltage;
 	struct hap_pattern patterns[HAP_SLOT_COUNT];
@@ -94,6 +103,8 @@ struct pm8150b_haptics {
 	unsigned int generation;
 	unsigned int timer_generation;
 	int requested;
+	/* Replaces the level of the uploaded effect, zero until it is set. */
+	u16 gain;
 	bool blocked;
 	bool fault;
 	struct work_struct work;
@@ -108,26 +119,10 @@ struct pm8150b_haptics {
 	unsigned int shorts;
 	bool powered;
 	bool testing;
-	bool limit_to_rated_voltage;
 };
 
-static int hap_read_resonance(struct pm8150b_haptics *hap, u32 *ticks)
+static int hap_read_drive(struct fwnode_handle *node, u32 *period, u32 *voltage)
 {
-	u8 raw[2];
-	int ret;
-
-	ret = regmap_bulk_read(hap->map, hap->base + HAP_RESONANCE, raw, sizeof(raw));
-	if (ret)
-		return ret;
-
-	*ticks = raw[0] | ((raw[1] & 0xf0) << 4);
-	return *ticks ? 0 : -ENODATA;
-}
-
-static int hap_read_drive(struct pm8150b_haptics *hap, struct fwnode_handle *node,
-			  u32 *period, u32 *voltage)
-{
-	u32 ticks;
 	int ret;
 
 	ret = fwnode_property_read_u32(node, "qcom,lra-period-us", period);
@@ -140,10 +135,6 @@ static int hap_read_drive(struct pm8150b_haptics *hap, struct fwnode_handle *nod
 	if (*period < HAP_RATE_STEP_US || *period > HAP_MAX_PERIOD_US ||
 	    *voltage < HAP_VMAX_STEP_UV || *voltage > HAP_MAX_VOLTAGE_UV)
 		return -ERANGE;
-
-	/* The boot loader leaves the resonance here, the nominal period can be far off. */
-	if (!hap_read_resonance(hap, &ticks))
-		*period = ticks * HAP_RATE_STEP_US;
 
 	return 0;
 }
@@ -162,7 +153,7 @@ static int hap_read_pattern(struct pm8150b_haptics *hap, struct fwnode_handle *n
 	if (p->length)
 		return -EEXIST;
 
-	ret = hap_read_drive(hap, node, &p->period, &p->voltage);
+	ret = hap_read_drive(node, &p->period, &p->voltage);
 	if (ret)
 		return ret;
 	count = fwnode_property_count_u8(node, "qcom,waveform");
@@ -195,6 +186,42 @@ static int hap_read_pattern(struct pm8150b_haptics *hap, struct fwnode_handle *n
 	return 0;
 }
 
+static int hap_read_resonance(struct pm8150b_haptics *hap, u32 *ticks)
+{
+	u8 raw[2];
+	int ret;
+
+	ret = regmap_bulk_read(hap->map, hap->base + HAP_RESONANCE, raw, sizeof(raw));
+	if (ret)
+		return ret;
+
+	*ticks = raw[0] | ((raw[1] & 0xf0) << 4);
+	return *ticks ? 0 : -ENODATA;
+}
+
+/*
+ * The PMIC holds the resonance of the motor until a rate is written, and then
+ * returns that rate. The vendor driver always drives the motor at the value it
+ * reads and ignores the periods in the device tree, so read it once before any
+ * playback. A warm reboot may leave a rate behind: only trust a sane value.
+ */
+static void hap_read_motor(struct pm8150b_haptics *hap)
+{
+	u32 ticks;
+
+	if (!oneplus_sm8150_machine()) {
+		hap->ticks = hap->nominal_period / HAP_RATE_STEP_US;
+		return;
+	}
+
+	if (hap_read_resonance(hap, &ticks))
+		ticks = 0;
+	hap->ticks = ticks >= HAP_MOTOR_TICKS_MIN && ticks <= HAP_MOTOR_TICKS_MAX ?
+		     ticks : HAP_MOTOR_TICKS;
+	dev_info(hap->dev, "motor period %u us, PMIC reported %u us\n",
+		 hap->ticks * HAP_RATE_STEP_US, ticks * HAP_RATE_STEP_US);
+}
+
 static int hap_hw_init(struct pm8150b_haptics *hap)
 {
 	struct regmap *map = hap->map;
@@ -225,26 +252,25 @@ static int hap_hw_init(struct pm8150b_haptics *hap)
 	if (ret)
 		return ret;
 
-	return regmap_write(map, base + HAP_AUTO_RES, BIT(6) | BIT(5) | BIT(3) | 4);
+	return regmap_write(map, base + HAP_AUTO_RES,
+			    BIT(7) | BIT(6) | BIT(5) | BIT(3) | 4);
 }
 
-static int hap_set_voltage(struct pm8150b_haptics *hap, u32 voltage)
+static int hap_set_voltage(struct pm8150b_haptics *hap, u32 voltage, u16 gain)
 {
-	u32 uv = hap->testing ? hap->rated_voltage : voltage;
+	u32 uv = gain ? mult_frac(hap->voltage, gain, HAP_GAIN_MAX) : voltage;
 
-	if (hap->limit_to_rated_voltage)
-		uv = min(uv, hap->rated_voltage);
-
+	/* Never drive the motor above its rating. */
+	uv = hap->testing ? hap->rated_voltage : min(uv, hap->rated_voltage);
 	return regmap_update_bits(hap->map, hap->base + HAP_VMAX, HAP_VMAX_MASK,
 				  FIELD_PREP(HAP_VMAX_MASK, uv / HAP_VMAX_STEP_UV));
 }
 
-static int hap_start(struct pm8150b_haptics *hap, struct hap_effect *effect)
+static int hap_start(struct pm8150b_haptics *hap, struct hap_effect *effect, u16 gain)
 {
-	const struct hap_pattern *p = effect->pattern;
+	const struct hap_pattern *p = effect->pattern.length ? &effect->pattern : NULL;
 	struct regmap *map = hap->map;
 	u32 base = hap->base;
-	u32 ticks = (p ? p->period : hap->period) / HAP_RATE_STEP_US;
 	u8 rate[2];
 	int ret;
 
@@ -255,16 +281,21 @@ static int hap_start(struct pm8150b_haptics *hap, struct hap_effect *effect)
 	}
 	hap->powered = true;
 
-	ret = hap_set_voltage(hap, effect->voltage);
+	ret = hap_set_voltage(hap, effect->voltage, gain);
 	if (ret)
 		return ret;
 
-	rate[0] = ticks;
-	rate[1] = ticks >> 8;
+	rate[0] = hap->ticks;
+	rate[1] = hap->ticks >> 8;
 	ret = regmap_bulk_write(map, base + HAP_RATE, rate, sizeof(rate));
 	if (ret)
 		return ret;
-	ret = regmap_update_bits(map, base + HAP_BRAKE_ENABLE, BIT(0), p && p->brake);
+	/* The vendor driver keeps auto resonance off on this board. */
+	ret = regmap_clear_bits(map, base + HAP_AUTO_RES, BIT(7));
+	if (ret)
+		return ret;
+	/* Even an empty brake pattern ends the output with the last sample. */
+	ret = regmap_update_bits(map, base + HAP_BRAKE_ENABLE, BIT(0), p ? BIT(0) : 0);
 	if (ret)
 		return ret;
 	if (p) {
@@ -292,7 +323,7 @@ static int hap_start(struct pm8150b_haptics *hap, struct hap_effect *effect)
 
 static void hap_stop(struct pm8150b_haptics *hap, bool brake)
 {
-	const struct hap_pattern *p = hap->active.pattern;
+	u32 brake_time = hap->active.pattern.brake_time;
 	int ret;
 
 	if (!hap->powered)
@@ -301,8 +332,9 @@ static void hap_stop(struct pm8150b_haptics *hap, bool brake)
 	ret = regmap_write(hap->map, hap->base + HAP_PLAY, 0);
 	if (ret)
 		dev_err_ratelimited(hap->dev, "failed to stop playback: %d\n", ret);
-	if (brake && p && p->brake_time)
-		fsleep(p->brake_time);
+	/* The motor keeps ringing unless the bridge stays on after the output. */
+	if (brake)
+		fsleep(max(brake_time, hap->nominal_period) + HAP_BRIDGE_HOLD_US);
 	ret = regmap_write(hap->map, hap->base + HAP_ENABLE, 0);
 	if (ret)
 		dev_err_ratelimited(hap->dev, "failed to disable bridge: %d\n", ret);
@@ -334,6 +366,7 @@ static void hap_apply(struct work_struct *work)
 	struct pm8150b_haptics *hap = container_of(work, struct pm8150b_haptics, work);
 	struct hap_effect effect = {};
 	unsigned int generation;
+	u16 gain;
 	int ret;
 
 	guard(mutex)(&hap->io_lock);
@@ -341,12 +374,13 @@ static void hap_apply(struct work_struct *work)
 		if (hap->blocked || hap->fault)
 			return;
 		generation = hap->generation;
+		gain = hap->gain;
 		if (hap->requested >= 0)
 			effect = hap->slots[hap->requested];
 	}
 
 	if (hap->active.length && hap->playing == generation) {
-		ret = hap_set_voltage(hap, effect.voltage);
+		ret = hap_set_voltage(hap, hap->active.voltage, gain);
 		if (ret)
 			hap_stop(hap, false);
 		return;
@@ -357,7 +391,7 @@ static void hap_apply(struct work_struct *work)
 	if (!effect.length || !effect.voltage)
 		return;
 
-	ret = hap_start(hap, &effect);
+	ret = hap_start(hap, &effect, gain);
 	if (ret) {
 		hap_stop(hap, false);
 		dev_err_ratelimited(hap->dev, "playback failed: %d\n", ret);
@@ -377,7 +411,10 @@ static irqreturn_t hap_irq(int irq, void *data)
 	struct pm8150b_haptics *hap = data;
 
 	guard(mutex)(&hap->io_lock);
-	if (hap->active.pattern && ktime_compare(ktime_get(), hap->deadline) >= 0) {
+	/* The chip has taken all the samples: do not play them again. */
+	if (hap->active.pattern.length)
+		regmap_write(hap->map, hap->base + HAP_PLAY, 0);
+	if (hap->active.pattern.length && ktime_compare(ktime_get(), hap->deadline) >= 0) {
 		hrtimer_cancel(&hap->timer);
 		hap_timeout(&hap->timer);
 	}
@@ -415,6 +452,26 @@ static irqreturn_t hap_short_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+/* The motor needs a shaped pulse with a brake to reproduce a short tick. */
+static void hap_shape_tick(struct pm8150b_haptics *hap, struct hap_effect *slot)
+{
+	const struct hap_pattern *click = &hap->patterns[HAP_HEAVY_CLICK];
+	struct hap_pattern *p = &slot->pattern;
+	unsigned int count = min_t(u32, DIV_ROUND_UP(slot->length, hap->nominal_period),
+				   HAP_MAX_SAMPLES);
+
+	*p = (struct hap_pattern) {
+		.brake = click->brake,
+		.brake_time = click->brake_time,
+		.period = hap->nominal_period,
+		.voltage = hap->voltage,
+		.length = count * hap->nominal_period,
+	};
+	memset(p->samples, slot->voltage / HAP_VMAX_STEP_UV << 1, count);
+	slot->voltage = p->voltage;
+	slot->length = p->length;
+}
+
 static int hap_upload(struct input_dev *input, struct ff_effect *effect, struct ff_effect *old)
 {
 	struct pm8150b_haptics *hap = input_get_drvdata(input);
@@ -429,6 +486,8 @@ static int hap_upload(struct input_dev *input, struct ff_effect *effect, struct 
 		level = min_t(u32, abs((int)effect->u.constant.level), HAP_GAIN_MAX);
 		slot.voltage = mult_frac(hap->voltage, level, HAP_GAIN_MAX);
 		slot.length = effect->replay.length * USEC_PER_MSEC;
+		if (slot.length && slot.length < HAP_BUFFER_LIMIT_US)
+			hap_shape_tick(hap, &slot);
 		break;
 	case FF_RUMBLE:
 		level = max(effect->u.rumble.strong_magnitude, effect->u.rumble.weak_magnitude);
@@ -448,7 +507,7 @@ static int hap_upload(struct input_dev *input, struct ff_effect *effect, struct 
 			return -EINVAL;
 		level = min_t(u32, abs((int)periodic->magnitude), HAP_GAIN_MAX);
 		slot.voltage = mult_frac(p->voltage, level, HAP_GAIN_MAX);
-		slot.pattern = p;
+		slot.pattern = *p;
 		slot.length = p->length;
 		duration = p->length + p->brake_time;
 		params[1] = duration / USEC_PER_SEC;
@@ -462,6 +521,7 @@ static int hap_upload(struct input_dev *input, struct ff_effect *effect, struct 
 
 	guard(spinlock_irqsave)(&hap->lock);
 	hap->slots[effect->id] = slot;
+	hap->gain = 0;
 	return 0;
 }
 
@@ -484,14 +544,13 @@ static void hap_gain(struct input_dev *input, u16 gain)
 {
 	struct pm8150b_haptics *hap = input_get_drvdata(input);
 
-	guard(spinlock_irqsave)(&hap->lock);
-	if (!gain || hap->blocked || hap->fault || hap->requested < 0)
+	if (!gain)
 		return;
 
-	/* The HAL sends the same level in the effect: replace it, do not scale. */
-	hap->slots[hap->requested].voltage =
-		mult_frac(hap->voltage, min_t(u16, gain, HAP_GAIN_MAX), HAP_GAIN_MAX);
-	queue_work(system_highpri_wq, &hap->work);
+	guard(spinlock_irqsave)(&hap->lock);
+	hap->gain = min_t(u16, gain, HAP_GAIN_MAX);
+	if (!hap->blocked && !hap->fault && hap->requested >= 0)
+		queue_work(system_highpri_wq, &hap->work);
 }
 
 static int hap_frequency_show(struct seq_file *m, void *v)
@@ -577,15 +636,12 @@ static int hap_probe(struct platform_device *pdev)
 	ret = device_property_read_u32(dev, "reg", &hap->base);
 	if (ret)
 		return ret;
-	ret = hap_read_drive(hap, dev_fwnode(dev), &hap->period, &hap->voltage);
+	ret = hap_read_drive(dev_fwnode(dev), &hap->nominal_period, &hap->voltage);
 	if (ret)
 		return ret;
 	ret = device_property_read_u32(dev, "qcom,motor-vmax-microvolt", &hap->rated_voltage);
 	if (ret || hap->rated_voltage < HAP_VMAX_STEP_UV || hap->rated_voltage > hap->voltage)
 		return -EINVAL;
-
-	/* Only the OnePlus 7 also uses the resonance rating as a playback ceiling. */
-	hap->limit_to_rated_voltage = of_machine_is_compatible("oneplus,guacamoleb");
 
 	device_for_each_child_node_scoped(dev, node) {
 		ret = hap_read_pattern(hap, node);
@@ -602,6 +658,7 @@ static int hap_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	hap_read_motor(hap);
 	ret = hap_hw_init(hap);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to initialize LRA\n");
