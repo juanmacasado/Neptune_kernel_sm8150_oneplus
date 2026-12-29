@@ -16,6 +16,7 @@
 #include <linux/interconnect.h>
 #include <linux/slab.h>
 #include <linux/module.h>
+#include <linux/pm_wakeup.h>
 
 #include "cam_cpas_hw.h"
 #include "cam_cpas_hw_intf.h"
@@ -880,6 +881,12 @@ static int cam_cpas_hw_start(void *hw_priv, void *start_args,
 		goto done;
 	}
 
+	/*
+	 * System sleep turns the camera power domains off even while they are
+	 * in use, and the ICP and the CCI do not survive that.
+	 */
+	__pm_stay_awake(cpas_core->ws);
+
 	CAM_DBG(CAM_CPAS,
 		"AHB :client=[%d][%s][%d] type[%d], level[%d], applied[%d]",
 		client_indx, cpas_client->data.identifier,
@@ -934,6 +941,8 @@ static int cam_cpas_hw_start(void *hw_priv, void *start_args,
 		client_indx, cpas_client->data.identifier,
 		cpas_client->data.cell_index, cpas_core->streamon_clients);
 done:
+	if (!cpas_core->streamon_clients)
+		__pm_relax(cpas_core->ws);
 	mutex_unlock(&cpas_core->client_mutex[client_indx]);
 	mutex_unlock(&cpas_hw->hw_mutex);
 	return rc;
@@ -1058,6 +1067,8 @@ static int cam_cpas_hw_stop(void *hw_priv, void *stop_args,
 			cpas_client->data.identifier, rc);
 
 done:
+	if (!cpas_core->streamon_clients)
+		__pm_relax(cpas_core->ws);
 	mutex_unlock(&cpas_core->client_mutex[client_indx]);
 	mutex_unlock(&cpas_hw->hw_mutex);
 	return rc;
@@ -1485,6 +1496,12 @@ int cam_cpas_hw_probe(struct platform_device *pdev,
 		goto release_mem;
 	}
 
+	cpas_core->ws = wakeup_source_register(&pdev->dev, "camera");
+	if (!cpas_core->ws) {
+		rc = -ENOMEM;
+		goto release_workq;
+	}
+
 	internal_ops = &cpas_core->internal_ops;
 	rc = cam_cpas_util_get_internal_ops(pdev, cpas_hw_intf, internal_ops);
 	if (rc)
@@ -1580,6 +1597,7 @@ client_cleanup:
 deinit_platform_res:
 	cam_cpas_soc_deinit_resources(&cpas_hw->soc_info);
 release_workq:
+	wakeup_source_unregister(cpas_core->ws);
 	flush_workqueue(cpas_core->work_queue);
 	destroy_workqueue(cpas_core->work_queue);
 release_mem:
@@ -1613,6 +1631,7 @@ int cam_cpas_hw_remove(struct cam_hw_intf *cpas_hw_intf)
 	cam_cpas_util_unregister_bus_client(&cpas_core->ahb_bus_client);
 	cam_cpas_util_client_cleanup(cpas_hw);
 	cam_cpas_soc_deinit_resources(&cpas_hw->soc_info);
+	wakeup_source_unregister(cpas_core->ws);
 	flush_workqueue(cpas_core->work_queue);
 	destroy_workqueue(cpas_core->work_queue);
 	mutex_destroy(&cpas_hw->hw_mutex);

@@ -171,6 +171,7 @@ struct cam_cpas_axi_port {
  * @axi_ports_list_head: Head pointing to list of AXI ports
  * @internal_ops: CPAS HW internal ops
  * @work_queue: Work queue handle
+ * @ws: Keeps the system awake while the camera is powered
  *
  */
 struct cam_cpas {
@@ -187,6 +188,7 @@ struct cam_cpas {
 	struct workqueue_struct *work_queue;
 	atomic_t irq_count;
 	wait_queue_head_t irq_count_wq;
+	struct wakeup_source *ws;
 };
 
 int cam_camsstop_get_internal_ops(struct cam_cpas_internal_ops *internal_ops);
