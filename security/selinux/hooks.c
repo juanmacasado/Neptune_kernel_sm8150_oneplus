@@ -109,6 +109,10 @@
 #include "avc_ss.h"
 #include "ima.h"
 
+#ifdef CONFIG_KSU_SUSFS
+#include <linux/susfs_def.h>
+#endif
+
 #define SELINUX_INODE_INIT_XATTRS 1
 
 struct selinux_state selinux_state;
@@ -3425,6 +3429,15 @@ static int selinux_inode_setxattr(struct mnt_idmap *idmap,
 	if (rc)
 		return rc;
 
+#ifdef CONFIG_KSU_SUSFS
+	/* to an app, a context that only KernelSU knows is an invalid one */
+	if (susfs_is_selinux_hidden_for_current())
+		rc = security_context_to_sid_with_policy(backup_sepolicy, value,
+							 size, &newsid,
+							 SECSID_NULL,
+							 GFP_KERNEL);
+	if (!rc)
+#endif
 	rc = security_context_to_sid(value, size, &newsid,
 				     GFP_KERNEL);
 	if (rc == -EINVAL) {
@@ -6937,6 +6950,11 @@ static int selinux_lsm_setattr(u64 attr, void *value, size_t size)
 	u32 mysid = current_sid(), sid = 0, ptsid;
 	int error;
 	char *str = value;
+
+#ifdef CONFIG_KSU_SUSFS
+	if (attr == LSM_ATTR_CURRENT && susfs_is_selinux_hidden_for_current())
+		return my_setprocattr("current", value, size);
+#endif
 
 	/*
 	 * Basic control over ability to set these attributes at all.

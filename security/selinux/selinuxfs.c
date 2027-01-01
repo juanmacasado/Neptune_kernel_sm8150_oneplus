@@ -45,6 +45,10 @@
 #include "conditional.h"
 #include "ima.h"
 
+#ifdef CONFIG_KSU_SUSFS
+#include <linux/susfs_def.h>
+#endif
+
 enum sel_inos {
 	SEL_ROOT_INO = 2,
 	SEL_LOAD,	/* load policy */
@@ -221,6 +225,16 @@ static int sel_open_handle_status(struct inode *inode, struct file *filp)
 
 	filp->private_data = status;
 
+#ifdef CONFIG_KSU_SUSFS
+	/* apps get a copy from before the KernelSU rules */
+	if (susfs_is_selinux_hidden_for_current() && fake_status) {
+		filp->private_data = fake_status;
+		return 0;
+	}
+
+	if (static_branch_unlikely(&fake_status_initialize_key) && !fake_status)
+		initialize_fake_status();
+#endif
 	return 0;
 }
 
@@ -626,6 +640,11 @@ static ssize_t sel_write_context(struct file *file, char *buf, size_t size)
 	u32 sid, len;
 	ssize_t length;
 
+#ifdef CONFIG_KSU_SUSFS
+	if (susfs_is_selinux_hidden_for_current())
+		return my_write_context(file, buf, size);
+#endif
+
 	length = avc_has_perm(current_sid(), SECINITSID_SECURITY,
 			      SECCLASS_SECURITY, SECURITY__CHECK_CONTEXT, NULL);
 	if (length)
@@ -816,6 +835,11 @@ static ssize_t sel_write_access(struct file *file, char *buf, size_t size)
 	u16 tclass;
 	struct av_decision avd;
 	ssize_t length;
+
+#ifdef CONFIG_KSU_SUSFS
+	if (susfs_is_selinux_hidden_for_current())
+		return my_write_access(file, buf, size);
+#endif
 
 	length = avc_has_perm(current_sid(), SECINITSID_SECURITY,
 			      SECCLASS_SECURITY, SECURITY__COMPUTE_AV, NULL);

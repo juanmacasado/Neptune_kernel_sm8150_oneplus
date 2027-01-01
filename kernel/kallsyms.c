@@ -761,6 +761,8 @@ static void s_stop(struct seq_file *m, void *p)
 }
 
 #ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+#include <linux/susfs_hidden_symbols.h>
+
 static bool susfs_is_symbol_hidden(const char *name)
 {
 	static const char * const prefixes[] = {
@@ -777,6 +779,7 @@ static bool susfs_is_symbol_hidden(const char *name)
 		"is_zygote",
 	};
 	const char *p;
+	size_t len;
 	int i;
 
 	if (strstr(name, "susfs") || strstr(name, "kernelsu"))
@@ -790,6 +793,13 @@ static bool susfs_is_symbol_hidden(const char *name)
 
 	for (i = 0; i < ARRAY_SIZE(prefixes); i++) {
 		if (str_has_prefix(name, prefixes[i]))
+			return true;
+	}
+
+	/* the compiler may have added a suffix, like .cold */
+	for (i = 0; i < ARRAY_SIZE(susfs_hidden_symbols); i++) {
+		len = str_has_prefix(name, susfs_hidden_symbols[i]);
+		if (len && (!name[len] || name[len] == '.'))
 			return true;
 	}
 	return false;
