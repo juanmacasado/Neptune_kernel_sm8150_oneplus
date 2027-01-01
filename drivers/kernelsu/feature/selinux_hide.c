@@ -1080,6 +1080,7 @@ static int ksu_selinux_hide_enable()
         pr_err("no backup sepolicy available, please save feature and reboot to retry!\n");
         return -EAGAIN;
     }
+#ifdef MODULE
     security_dump_masked_av_fn = find_kernel_symbol_exact("security_dump_masked_av");
     if (!security_dump_masked_av_fn) {
         pr_warn("security_dump_masked_av not found!\n");
@@ -1088,8 +1089,12 @@ static int ksu_selinux_hide_enable()
     if (!context_struct_compute_av_fn) {
         pr_warn("context_struct_compute_av not found!\n");
     }
-
-
+#endif
+    /*
+     * Built-in, leave both pointers empty and use the copies in this file.
+     * They are static functions of the security server and the compiler may
+     * have changed how they take their arguments, above all with LTO.
+     */
 
 #ifndef CONFIG_KSU_SUSFS
     int ret;

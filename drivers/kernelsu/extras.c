@@ -15,6 +15,11 @@
 extern struct static_key_false susfs_is_avc_log_spoofing_enabled;
 #endif
 
+// With susfs the core calls ksu_handle_slow_avc_audit() by itself
+#if defined(CONFIG_KPROBES) && !defined(CONFIG_KSU_SUSFS)
+#define KSU_AVC_SPOOF_KPROBE
+#endif
+
 // sorry for the ifdef hell
 // but im too lazy to fragment this out.
 // theres only one feature so far anyway
@@ -108,14 +113,14 @@ int ksu_handle_slow_avc_audit(u32 *tsid)
 	// if tsid is su, we just replace it
 	// unsure if its enough, but this is how it is aye?
 	if (*tsid == su_sid) {
-		pr_info("avc_spoof/slow_avc_audit: replacing su_sid: %u with priv_app_sid: %u\n", su_sid, priv_app_sid);
+		pr_debug("avc_spoof/slow_avc_audit: replacing su_sid: %u with priv_app_sid: %u\n", su_sid, priv_app_sid);
 		*tsid = priv_app_sid;
 	}
 
 	return 0;
 }
 
-#ifdef CONFIG_KPROBES
+#ifdef KSU_AVC_SPOOF_KPROBE
 #include <linux/kprobes.h>
 #include <linux/slab.h>
 #include "arch.h"
@@ -177,12 +182,12 @@ static void destroy_kprobe(struct kprobe **kp_ptr)
 	kfree(kp);
 	*kp_ptr = NULL;
 }
-#endif // CONFIG_KPROBES
+#endif // KSU_AVC_SPOOF_KPROBE
 
 void ksu_avc_spoof_disable(void)
 {
 	ksu_avc_spoof_enabled = false;
-#ifdef CONFIG_KPROBES
+#ifdef KSU_AVC_SPOOF_KPROBE
 	pr_info("avc_spoof/exit: unregister slow_avc_audit kprobe!\n");
 	destroy_kprobe(&slow_avc_audit_kp);
 #endif
@@ -199,7 +204,7 @@ void ksu_avc_spoof_enable(void)
 		return;
 	}
 
-#ifdef CONFIG_KPROBES
+#ifdef KSU_AVC_SPOOF_KPROBE
 	pr_info("avc_spoof/init: register slow_avc_audit kprobe!\n");
 	slow_avc_audit_kp = init_kprobe("slow_avc_audit", slow_avc_audit_pre_handler);
 #endif	
