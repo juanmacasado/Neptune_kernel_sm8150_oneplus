@@ -112,10 +112,10 @@ void apply_kernelsu_rules()
 
     // allow us do any ioctl
     if (db->policyvers >= POLICYDB_VERSION_XPERMS_IOCTL) {
-        ksu_allowxperm(db, KERNEL_SU_DOMAIN, ALL, "blk_file", ALL);
-        ksu_allowxperm(db, KERNEL_SU_DOMAIN, ALL, "fifo_file", ALL);
-        ksu_allowxperm(db, KERNEL_SU_DOMAIN, ALL, "chr_file", ALL);
-        ksu_allowxperm(db, KERNEL_SU_DOMAIN, ALL, "file", ALL);
+        ksu_allowxperm(db, KERNEL_SU_DOMAIN, ALL, "blk_file", "ioctl", ALL);
+        ksu_allowxperm(db, KERNEL_SU_DOMAIN, ALL, "fifo_file", "ioctl", ALL);
+        ksu_allowxperm(db, KERNEL_SU_DOMAIN, ALL, "chr_file", "ioctl", ALL);
+        ksu_allowxperm(db, KERNEL_SU_DOMAIN, ALL, "file", "ioctl", ALL);
     }
 
     // our ksud triggered by init
@@ -187,19 +187,15 @@ void apply_kernelsu_rules()
         goto out_unlock;
     }
 
-#ifndef CONFIG_KSU_SUSFS
     pol->latest_granting = old_pol->latest_granting + 1;
-#endif
     if (!ksu_set_original_types(db, backup_sepolicy ? &backup_sepolicy->policydb : NULL, pol->latest_granting))
         pr_warn("failed to save original type metadata, use backup lookups\n");
     rcu_assign_pointer(selinux_state.policy, pol);
     synchronize_rcu();
     ksu_destroy_sepolicy(old_pol);
 
-#ifndef CONFIG_KSU_SUSFS
     reset_avc_cache(pol->latest_granting);
-#else
-    reset_avc_cache(0);
+#ifdef CONFIG_KSU_SUSFS
     susfs_set_batch_sid();
 #endif
 out_unlock:
@@ -337,13 +333,16 @@ static int apply_one_sepolicy_cmd(struct policydb *db,
         }
 
         if (header->subcmd == KSU_SEPOLICY_SUBCMD_XPERM_ALLOW) {
-            success = ksu_allowxperm(db, args[0], args[1], args[2], args[4]);
+            success = ksu_allowxperm(db, args[0], args[1], args[2], args[3],
+                                     args[4]);
         } else if (header->subcmd == KSU_SEPOLICY_SUBCMD_XPERM_AUDITALLOW) {
             success =
-                ksu_auditallowxperm(db, args[0], args[1], args[2], args[4]);
+                ksu_auditallowxperm(db, args[0], args[1], args[2], args[3],
+                                    args[4]);
         } else if (header->subcmd == KSU_SEPOLICY_SUBCMD_XPERM_DONTAUDIT) {
             success =
-                ksu_dontauditxperm(db, args[0], args[1], args[2], args[4]);
+                ksu_dontauditxperm(db, args[0], args[1], args[2], args[3],
+                                   args[4]);
         } else {
             pr_err("sepol: unknown subcmd: %d\n", header->subcmd);
         }
@@ -574,9 +573,7 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
     ret = ksu_update_sepolicy_len(db, &old_pol->policydb);
     if (ret)
         goto out_drop_new_policy;
-#ifndef CONFIG_KSU_SUSFS
     pol->latest_granting = old_pol->latest_granting + 1;
-#endif
     if (!ksu_advance_original_types(db, &old_pol->policydb, old_pol->latest_granting, pol->latest_granting))
         pr_warn("failed to carry original type metadata, use backup lookups\n");
 
@@ -584,11 +581,7 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
     synchronize_rcu();
     ksu_destroy_sepolicy(old_pol);
 
-#ifndef CONFIG_KSU_SUSFS
     reset_avc_cache(pol->latest_granting);
-#else
-    reset_avc_cache(0);
-#endif
     ret = success_cmd_count;
     goto out_unlock;
 
