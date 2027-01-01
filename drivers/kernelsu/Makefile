@@ -17,6 +17,7 @@ kernelsu-objs += infra/file_wrapper.o
 kernelsu-objs += infra/event_queue.o
 kernelsu-objs += infra/seccomp_cache.o
 kernelsu-objs += infra/su_mount_ns.o
+kernelsu-objs += infra/symbol_resolver.o
 
 ifneq ($(CONFIG_KSU_DISABLE_MANAGER),y)
 kernelsu-objs += manager/apk_sign.o
@@ -27,6 +28,7 @@ endif
 kernelsu-objs += policy/allowlist.o
 kernelsu-objs += policy/app_profile.o
 kernelsu-objs += policy/feature.o
+kernelsu-objs += policy/uid_policy.o
 
 kernelsu-objs += runtime/boot_event.o
 kernelsu-objs += runtime/ksud_integration.o
@@ -123,10 +125,11 @@ MDIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
 # Vendored snapshot: sidex15/KernelSU-Next legacy-susfs-v2 @ d999a2af
 # (upstream v3.4.0-legacy + susfs v2) merged up to upstream legacy tip
-# e5f5ec99. Not a git repo here, so pin the version:
-# 30000 + 3038 + 289 = 33327. No v3.4.1/v3.4.2 legacy tag was released
+# aff55cb1 (UAPI 7, what the 3.5.0 manager and ksud speak), without the module
+# blacklist. Not a git repo here, so pin the version:
+# 30000 + 3048 + 289 = 33337. No v3.4.1/v3.4.2 legacy tag was released
 # upstream; report v3.4.2 to match the vendored feature level.
-KSU_GIT_VERSION := 3038
+KSU_GIT_VERSION := 3048
 KSU_GIT_TAG := v3.4.2
 KSU_GIT_VERSION_VALID := 1
 
@@ -199,7 +202,6 @@ ccflags-y += -DKSU_SYSCALL_TABLE_HOOK
 HAVE_KSU_HOOK := 0
 kernelsu-objs += hook/patch_memory.o
 kernelsu-objs += hook/syscall_table_hook.o
-kernelsu-objs += infra/symbol_resolver.o
 endif
 
 ifeq ($(CONFIG_KSU_MANUAL_HOOK), y)
