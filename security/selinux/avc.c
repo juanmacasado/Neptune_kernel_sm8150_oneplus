@@ -720,8 +720,8 @@ static void avc_audit_post_callback(struct audit_buffer *ab, void *a)
 	rc = security_sid_to_context(sad->tsid, &tcontext,
 				     &tcontext_len);
 #ifdef CONFIG_KSU_SUSFS
-	if (unlikely(sad->tsid == susfs_ksu_sid &&
-		     READ_ONCE(susfs_is_avc_log_spoofing_enabled)))
+	if (static_branch_unlikely(&susfs_is_avc_log_spoofing_enabled) &&
+	    sad->tsid == susfs_ksu_sid)
 		audit_log_format(ab, " tcontext=%s", "u:r:priv_app:s0:c512,c768");
 	else
 #endif
@@ -776,6 +776,10 @@ noinline int slow_avc_audit(u32 ssid, u32 tsid, u16 tclass,
 
 	if (WARN_ON(!tclass || tclass >= ARRAY_SIZE(secclass_map)))
 		return -EINVAL;
+
+#ifdef CONFIG_KSU_SUSFS
+	ksu_handle_slow_avc_audit(&tsid);
+#endif
 
 	if (!a) {
 		a = &stack_data;

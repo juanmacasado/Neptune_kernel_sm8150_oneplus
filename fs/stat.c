@@ -24,6 +24,9 @@
 #include <asm/unistd.h>
 
 #include <trace/events/timestamp.h>
+#ifdef CONFIG_KSU_SUSFS
+#include <linux/susfs_def.h>
+#endif
 
 #include "internal.h"
 #include "mount.h"
@@ -284,9 +287,17 @@ EXPORT_SYMBOL(vfs_getattr);
 int vfs_fstat(int fd, struct kstat *stat)
 {
 	CLASS(fd_raw, f)(fd);
+	int error;
+
 	if (fd_empty(f))
 		return -EBADF;
-	return vfs_getattr(&fd_file(f)->f_path, stat, STATX_BASIC_STATS, 0);
+	error = vfs_getattr(&fd_file(f)->f_path, stat, STATX_BASIC_STATS, 0);
+#ifdef CONFIG_KSU_SUSFS
+	/* init stops reading init.rc at st_size, KernelSU appends to it */
+	if (static_branch_unlikely(&ksu_is_init_rc_hook_enabled) && !error)
+		ksu_handle_vfs_fstat(fd, &stat->size);
+#endif
+	return error;
 }
 
 static int statx_lookup_flags(int flags)
@@ -374,6 +385,12 @@ static int vfs_statx(int dfd, struct filename *filename, int flags,
 		      AT_STATX_SYNC_TYPE))
 		return -EINVAL;
 
+#ifdef CONFIG_KSU_SUSFS
+	/* an empty name is NULL here */
+	if (filename && unlikely(susfs_is_su_visible_for_current()))
+		ksu_handle_stat(&dfd, &filename, &flags);
+#endif
+
 retry:
 	error = filename_lookup(dfd, filename, lookup_flags, &path, NULL);
 	if (error)
@@ -387,18 +404,9 @@ retry:
 	return error;
 }
 
-#ifdef CONFIG_KSU
-extern int ksu_handle_stat(int *dfd, const char __user **filename_user,
-			   int *flags);
-#endif
-
 int vfs_fstatat(int dfd, const char __user *filename,
 			      struct kstat *stat, int flags)
 {
-#ifdef CONFIG_KSU
-	ksu_handle_stat(&dfd, &filename, &flags);
-#endif
-
 	CLASS(filename_maybe_null, name)(filename, flags);
 
 	if (!name && dfd >= 0) {
@@ -581,11 +589,6 @@ SYSCALL_DEFINE4(newfstatat, int, dfd, const char __user *, filename,
 }
 #endif
 
-#ifdef CONFIG_KSU_MANUAL_HOOK
-extern void ksu_handle_newfstat_ret(unsigned int *fd,
-				    struct stat __user **statbuf_ptr);
-#endif
-
 SYSCALL_DEFINE2(newfstat, unsigned int, fd, struct stat __user *, statbuf)
 {
 	struct kstat stat;
@@ -595,13 +598,7 @@ SYSCALL_DEFINE2(newfstat, unsigned int, fd, struct stat __user *, statbuf)
 	if (unlikely(error))
 		return error;
 
-	error = cp_new_stat(&stat, statbuf);
-#ifdef CONFIG_KSU_MANUAL_HOOK
-	/* AOSP fc7353c: init stops at st_size, KSU append needs it bigger */
-	if (!error)
-		ksu_handle_newfstat_ret(&fd, &statbuf);
-#endif
-	return error;
+	return cp_new_stat(&stat, statbuf);
 }
 #endif
 
@@ -721,11 +718,6 @@ SYSCALL_DEFINE2(lstat64, const char __user *, filename,
 	return error;
 }
 
-#ifdef CONFIG_KSU_MANUAL_HOOK
-extern void ksu_handle_fstat64_ret(unsigned long *fd,
-				   struct stat64 __user **statbuf_ptr);
-#endif
-
 SYSCALL_DEFINE2(fstat64, unsigned long, fd, struct stat64 __user *, statbuf)
 {
 	struct kstat stat;
@@ -733,11 +725,6 @@ SYSCALL_DEFINE2(fstat64, unsigned long, fd, struct stat64 __user *, statbuf)
 
 	if (!error)
 		error = cp_new_stat64(&stat, statbuf);
-
-#ifdef CONFIG_KSU_MANUAL_HOOK
-	if (!error)
-		ksu_handle_fstat64_ret(&fd, &statbuf);
-#endif
 
 	return error;
 }

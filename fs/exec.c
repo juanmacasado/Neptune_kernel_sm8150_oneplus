@@ -70,6 +70,9 @@
 #include <linux/time_namespace.h>
 #include <linux/user_events.h>
 #include <linux/rseq.h>
+#ifdef CONFIG_KSU_SUSFS
+#include <linux/susfs_def.h>
+#endif
 #include <linux/ksm.h>
 
 #include <linux/uaccess.h>
@@ -1894,11 +1897,6 @@ out:
 	return retval;
 }
 
-#ifdef CONFIG_KSU
-extern __attribute__((hot)) int ksu_handle_execveat(int *fd, struct filename **filename_ptr,
-				     void *argv, void *envp, int *flags);
-#endif
-
 static int do_execveat_common(int fd, struct filename *filename,
 			      struct user_arg_ptr argv,
 			      struct user_arg_ptr envp,
@@ -1906,14 +1904,23 @@ static int do_execveat_common(int fd, struct filename *filename,
 {
 	struct linux_binprm bprm;
 	int retval;
+#ifdef CONFIG_KSU_SUSFS
+	bool is_su_session = false;
+#endif
 
 	if (IS_ERR(filename))
 		return PTR_ERR(filename);
 
-#ifdef CONFIG_KSU
+#ifdef CONFIG_KSU_SUSFS
 	/* New bionic implements execve() as execveat(AT_FDCWD, ..., 0). */
-	if (fd == AT_FDCWD && !flags)
-		ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
+	if (fd == AT_FDCWD && !flags && !susfs_is_current_proc_no_su()) {
+		if (static_branch_likely(&ksu_su_compat_enabled))
+			is_su_session = !ksu_handle_execveat(&fd, &filename, &argv,
+							     &envp, &flags);
+		else /* the boot stages do not depend on su */
+			ksu_handle_execveat_ksud(&fd, &filename, &argv, &envp,
+						 &flags);
+	}
 #endif
 
 	if (IS_ERR(filename))
@@ -1994,6 +2001,11 @@ static int do_execveat_common(int fd, struct filename *filename,
 	}
 
 	retval = bprm_execve(&bprm);
+#ifdef CONFIG_KSU_SUSFS
+	if (unlikely(is_su_session))
+		ksu_handle_post_execveat_sucompat(&fd, &filename, &argv, &envp,
+						  &flags, &retval);
+#endif
 out_free:
 	free_bprm(&bprm);
 	return retval;

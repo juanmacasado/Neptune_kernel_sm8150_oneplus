@@ -7,6 +7,7 @@
 #include <linux/fs.h>
 #include <linux/jump_label.h>
 #include <linux/srcu.h>
+#include <linux/string.h>
 
 /********/
 /* ENUM */
@@ -71,6 +72,9 @@
  */
  // thread_info->flags is unsigned long :D
 #define TIF_PROC_UMOUNTED 33
+#define TIF_PROC_NO_SU 34
+#define TIF_PROC_UMOUNTED_FOR_ZYGOTE_NEXT 35
+/* 62 and 63 are taken by the KernelSU driver */
 
 #define AS_FLAGS_SUS_PATH 33
 #define AS_FLAGS_SUS_MOUNT 34
@@ -116,6 +120,38 @@ static inline bool susfs_is_current_proc_umounted_app(void) {
 			current_uid().val >= 10000);
 }
 
+static inline bool susfs_is_current_proc_umounted_for_zygote_next(void) {
+	return test_ti_thread_flag(&current->thread_info, TIF_PROC_UMOUNTED_FOR_ZYGOTE_NEXT);
+}
+
+static inline void susfs_set_current_proc_umounted_for_zygote_next(void) {
+	set_ti_thread_flag(&current->thread_info, TIF_PROC_UMOUNTED_FOR_ZYGOTE_NEXT);
+}
+
+/* processes that can never get root skip all the su checks */
+static inline bool susfs_is_current_proc_no_su(void) {
+	return test_ti_thread_flag(&current->thread_info, TIF_PROC_NO_SU);
+}
+
+static inline void susfs_set_current_proc_no_su(void) {
+	set_ti_thread_flag(&current->thread_info, TIF_PROC_NO_SU);
+}
+
+static inline bool susfs_starts_with(const char *str, const char *prefix) {
+	return str_has_prefix(str, prefix);
+}
+
+static inline bool susfs_ends_with(const char *str, const char *suffix) {
+	size_t str_len, suffix_len;
+
+	if (!str || !suffix)
+		return false;
+
+	str_len = strlen(str);
+	suffix_len = strlen(suffix);
+	return suffix_len <= str_len && !strcmp(str + str_len - suffix_len, suffix);
+}
+
 #define SUSFS_IS_INODE_SUS_MAP(inode) \
 		((inode) && \
 		unlikely(test_bit(AS_FLAGS_SUS_MAP, &(inode)->i_data.flags)) && \
@@ -139,10 +175,69 @@ static inline bool susfs_is_current_proc_umounted_app(void) {
 struct kstatfs;
 struct seq_file;
 struct new_utsname;
+struct page;
+struct selinux_policy;
+struct user_arg_ptr;
+
+DECLARE_STATIC_KEY_FALSE(susfs_is_avc_log_spoofing_enabled);
+
+/*
+ * Implemented by the KernelSU driver. Its files include this one as well, so
+ * that the compiler compares both sides: a mismatch would link without a
+ * complaint and only fail on the device.
+ */
+DECLARE_STATIC_KEY_TRUE(ksu_su_compat_enabled);
+DECLARE_STATIC_KEY_TRUE(ksu_is_init_rc_hook_enabled);
+DECLARE_STATIC_KEY_TRUE(ksu_is_input_hook_enabled);
+DECLARE_STATIC_KEY_FALSE(fake_status_initialize_key);
+extern u32 susfs_ksu_sid;
+extern bool ksu_selinux_hide_running;
+extern struct page *fake_status;
+extern struct selinux_policy *backup_sepolicy;
 
 bool susfs_is_current_ksu_domain(void);
-extern u32 susfs_ksu_sid;
-extern bool susfs_is_avc_log_spoofing_enabled;
+bool __ksu_is_allow_uid_for_current(uid_t uid);
+int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,
+			void *envp, int *flags);
+int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
+				 void *argv, void *envp, int *flags);
+int ksu_handle_execveat_ksud(int *fd, struct filename **filename_ptr,
+			     struct user_arg_ptr *argv,
+			     struct user_arg_ptr *envp, int *flags);
+int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr,
+				      void *argv, void *envp, int *flags,
+				      int *retval);
+int ksu_handle_faccessat(int *dfd, struct filename **filename, int *mode,
+			 int *flags);
+int ksu_handle_stat(int *dfd, struct filename **filename, int *flags);
+void ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr,
+			 size_t *count_ptr);
+void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr);
+int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code,
+				  int *value);
+int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);
+int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
+			  void __user **arg);
+int ksu_handle_slow_avc_audit(u32 *tsid);
+void initialize_fake_status(void);
+ssize_t my_write_context(struct file *file, char *buf, size_t size);
+ssize_t my_write_access(struct file *file, char *buf, size_t size);
+int my_setprocattr(const char *name, void *value, size_t size);
+int security_context_to_sid_with_policy(struct selinux_policy *policy,
+					const char *scontext, u32 scontext_len,
+					u32 *sid, u32 def_sid, gfp_t gfp_flags);
+
+/* may the current process use su, that is, see /system/bin/su? */
+static inline bool susfs_is_su_visible_for_current(void) {
+	return !susfs_is_current_proc_no_su() &&
+	       static_branch_likely(&ksu_su_compat_enabled) &&
+	       __ksu_is_allow_uid_for_current(current_uid().val);
+}
+
+/* apps get the answers of the original SELinux policy */
+static inline bool susfs_is_selinux_hidden_for_current(void) {
+	return current_uid().val >= 10000 && READ_ONCE(ksu_selinux_hide_running);
+}
 
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 bool susfs_is_inode_sus_path(struct inode *inode);
@@ -167,6 +262,7 @@ void susfs_sus_kstat_spoof_proc_fd_seq_show(struct inode *inode, int *out_mnt_id
 #endif
 
 #ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
+DECLARE_STATIC_KEY_FALSE(susfs_is_uname_spoof_buffer_set);
 void susfs_spoof_uname(struct new_utsname *tmp);
 #endif
 

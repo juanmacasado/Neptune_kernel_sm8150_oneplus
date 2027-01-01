@@ -26,6 +26,9 @@
 #include <linux/kstrtox.h>
 #include <linux/mutex.h>
 #include <linux/rcupdate.h>
+#ifdef CONFIG_KSU_SUSFS
+#include <linux/susfs_def.h>
+#endif
 #include "input-compat.h"
 #include "input-core-private.h"
 #include "input-poller.h"
@@ -371,12 +374,6 @@ void input_handle_event(struct input_dev *dev,
 	}
 }
 
-#ifdef CONFIG_KSU
-extern bool ksu_input_hook __read_mostly;
-extern __cold int ksu_handle_input_handle_event(unsigned int *type,
-						unsigned int *code, int *value);
-#endif
-
 /**
  * input_event() - report new input event
  * @dev: device that generated the event
@@ -397,8 +394,8 @@ extern __cold int ksu_handle_input_handle_event(unsigned int *type,
 void input_event(struct input_dev *dev,
 		 unsigned int type, unsigned int code, int value)
 {
-#ifdef CONFIG_KSU
-	if (unlikely(ksu_input_hook))
+#ifdef CONFIG_KSU_SUSFS
+	if (static_branch_unlikely(&ksu_is_input_hook_enabled))
 		ksu_handle_input_handle_event(&type, &code, &value);
 #endif
 

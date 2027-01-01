@@ -1178,6 +1178,9 @@ static void susfs_my_uname_init(void) {
 	memset(&my_uname, 0, sizeof(my_uname));
 }
 
+/* read by the KernelSU driver, which has a uname spoof of its own */
+DEFINE_STATIC_KEY_FALSE(susfs_is_uname_spoof_buffer_set);
+
 void susfs_set_uname(void __user **user_info) {
 	struct st_susfs_uname info = {0};
 
@@ -1198,6 +1201,7 @@ void susfs_set_uname(void __user **user_info) {
 		strscpy(my_uname.version, info.version);
 	}
 	mutex_unlock(&susfs_mutex_lock_set_uname);
+	static_branch_enable(&susfs_is_uname_spoof_buffer_set);
 	SUSFS_LOGI("setting spoofed release: '%s', version: '%s'\n",
 				my_uname.release, my_uname.version);
 	info.err = 0;
@@ -2102,7 +2106,7 @@ bool susfs_is_priority_uid_filtered(kuid_t uid) {
 #endif // #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
 
 /* susfs avc log spoofing */
-bool susfs_is_avc_log_spoofing_enabled __read_mostly;
+DEFINE_STATIC_KEY_FALSE(susfs_is_avc_log_spoofing_enabled);
 
 void susfs_set_avc_log_spoofing(void __user **user_info) {
 	struct st_susfs_avc_log_spoofing info = {0};
@@ -2112,7 +2116,10 @@ void susfs_set_avc_log_spoofing(void __user **user_info) {
 		goto out_copy_to_user;
 	}
 
-	WRITE_ONCE(susfs_is_avc_log_spoofing_enabled, info.enabled);
+	if (info.enabled)
+		static_branch_enable(&susfs_is_avc_log_spoofing_enabled);
+	else
+		static_branch_disable(&susfs_is_avc_log_spoofing_enabled);
 	SUSFS_LOGI("susfs_is_avc_log_spoofing_enabled: %d\n", info.enabled);
 	info.err = 0;
 out_copy_to_user:
