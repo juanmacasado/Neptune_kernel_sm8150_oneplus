@@ -1,44 +1,59 @@
 #ifndef __KSU_H_KSUD
 #define __KSU_H_KSUD
 
+#include <asm/syscall.h>
 #include <linux/compat.h>
-#include <linux/version.h>
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0)
-#include <linux/compiler_types.h>
-#else
-#include <linux/compiler.h>
-#endif
-#include <linux/types.h>
+#include <linux/err.h>
+#include <linux/uaccess.h>
 
 #define KSUD_PATH "/data/adb/ksud"
-
-struct filename;
-
-/*
- * Mirrors the kernel's own struct user_arg_ptr (fs/exec.c): a wrapper around
- * an argv/envp array that records whether it came from a 32-bit compat task.
- * Declared here so the manual-hook bridge in core/init.c can use the real
- * prototype instead of re-declaring the entry point with a conflicting type.
- */
-struct user_arg_ptr {
-#ifdef CONFIG_COMPAT
-	bool is_compat;
-#endif
-	union {
-		const char __user *const __user *native;
-#ifdef CONFIG_COMPAT
-		const compat_uptr_t __user *compat;
-#endif
-	} ptr;
-};
-
-int ksu_handle_execveat_ksud(int *fd, struct filename **filename_ptr,
-			     struct user_arg_ptr *argv,
-			     struct user_arg_ptr *envp, int *flags);
 
 void ksu_ksud_init();
 void ksu_ksud_exit();
 
-extern bool ksu_execveat_hook __read_mostly;
+void ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr);
+void ksu_execve_hook_ksud(const struct pt_regs *regs);
+void ksu_execveat_hook_ksud(const struct pt_regs *regs);
+void ksu_stop_input_hook_runtime(void);
+
+#define MAX_ARG_STRINGS 0x7FFFFFFF
+struct user_arg_ptr {
+#ifdef CONFIG_COMPAT
+    bool is_compat;
+#endif
+    union {
+        const char __user *const __user *native;
+#ifdef CONFIG_COMPAT
+        const compat_uptr_t __user *compat;
+#endif
+    } ptr;
+};
+
+static inline const char __user *ksu_get_user_arg_ptr(struct user_arg_ptr argv, int nr)
+{
+    const char __user *native;
+
+#ifdef CONFIG_COMPAT
+    if (unlikely(argv.is_compat)) {
+        compat_uptr_t compat;
+
+        if (get_user(compat, argv.ptr.compat + nr))
+            return ERR_PTR(-EFAULT);
+
+        return compat_ptr(compat);
+    }
+#endif
+
+    if (get_user(native, argv.ptr.native + nr))
+        return ERR_PTR(-EFAULT);
+
+    return native;
+}
+
+#ifdef CONFIG_KSU_SUSFS
+int ksu_handle_execveat_ksud(int *fd, struct filename **filename_ptr,
+                             struct user_arg_ptr *argv,
+                             struct user_arg_ptr *envp, int *flags);
+#endif
 
 #endif

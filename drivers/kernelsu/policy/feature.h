@@ -22,10 +22,6 @@ int ksu_get_feature(u32 feature_id, u64 *value, bool *supported);
 
 int ksu_set_feature(u32 feature_id, u64 value);
 
-void ksu_feature_init(void);
-
-void ksu_feature_exit(void);
-
 // Whether the feature is forced by the force_feature module param, in which
 // case ksu_set_feature() refuses to change it.
 bool ksu_feature_is_forced(u32 feature_id);
@@ -34,5 +30,9 @@ bool ksu_feature_is_forced(u32 feature_id);
 // since some handlers can only succeed late (e.g. selinux_hide needs the
 // sepolicy backup).
 void ksu_feature_apply_forced(void);
+
+void ksu_feature_init(void);
+
+void ksu_feature_exit(void);
 
 #endif // __KSU_H_FEATURE
