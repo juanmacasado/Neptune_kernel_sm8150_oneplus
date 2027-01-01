@@ -323,8 +323,6 @@
 #define SMB5_SNK_RP_STD_BIT				BIT(3)
 #define SMB5_SNK_RP_1P5_BIT				BIT(2)
 #define SMB5_SNK_RP_3P0_BIT				BIT(1)
-#define SMB5_TYPEC_LEGACY_STATUS			0x50d
-#define SMB5_LEGACY_CABLE_BIT				BIT(1)
 
 #define USBIN_AICL_OPTIONS_CFG				0x380
 #define SUSPEND_ON_COLLAPSE_USBIN_BIT			BIT(7)
@@ -2277,25 +2275,19 @@ static void smb5_guard_low_current(struct smb_chip *chip)
 /*
  * A USB-A to USB-C cable advertises its own Rp, whatever the port can
  * really supply. Many claim 3 A, and a PC port that is pulled that far drops
- * VBUS under load. As the vendor driver does, let the detected port set the
- * budget with such a cable. Wall chargers keep following Rp.
+ * VBUS under load. The PMIC flags such a cable, but not on every attach, so
+ * let the detected port set the budget of any data port. Wall chargers keep
+ * following Rp, and a PD contract does not come through here.
  *
- * Returns 0 when Rp can be trusted, the input budget in uA, or an error.
+ * Returns 0 when Rp can be trusted, or the input budget in uA.
  */
-static int smb5_legacy_cable_ua(struct smb_chip *chip, int usb_type,
-				unsigned int snk_stat)
+static unsigned int smb5_data_port_ua(struct smb_chip *chip, int usb_type,
+				      unsigned int snk_stat)
 {
 	enum usb_device_state state;
-	unsigned int stat;
-	int ret;
 
 	if (usb_type == POWER_SUPPLY_USB_TYPE_DCP)
 		return 0;
-
-	ret = regmap_read(chip->regmap, chip->base + SMB5_TYPEC_LEGACY_STATUS, &stat);
-	if (ret || !(stat & SMB5_LEGACY_CABLE_BIT))
-		return ret;
-
 	if (usb_type == POWER_SUPPLY_USB_TYPE_CDP)
 		return SMB5_CDP_ICL_UA;
 	if ((snk_stat & (SMB5_SNK_RP_3P0_BIT | SMB5_SNK_RP_1P5_BIT)) &&
@@ -2310,8 +2302,8 @@ static int smb5_apply_charge_limits_locked(struct smb_chip *chip)
 {
 	union power_supply_propval pd_curr;
 	unsigned int snk_stat;
-	unsigned int icl_ua, fcc_ua;
-	int present, usb_type, ret, legacy_ua;
+	unsigned int icl_ua, fcc_ua, port_ua;
+	int present, usb_type, ret;
 
 	lockdep_assert_held(&chip->dash_icl.lock);
 	if (!chip->match->monitor_input)
@@ -2346,13 +2338,10 @@ static int smb5_apply_charge_limits_locked(struct smb_chip *chip)
 	if (ret)
 		return ret;
 
-	legacy_ua = smb5_legacy_cable_ua(chip, usb_type, snk_stat);
-	if (legacy_ua < 0)
-		return legacy_ua;
-
-	if (legacy_ua) {
-		icl_ua = legacy_ua;
-		fcc_ua = legacy_ua;
+	port_ua = smb5_data_port_ua(chip, usb_type, snk_stat);
+	if (port_ua) {
+		icl_ua = port_ua;
+		fcc_ua = port_ua;
 	} else if ((snk_stat & SMB5_SNK_RP_3P0_BIT) ||
 	    (chip->pd_supply &&
 	     !power_supply_get_property_direct(chip->pd_supply,
@@ -2361,18 +2350,9 @@ static int smb5_apply_charge_limits_locked(struct smb_chip *chip)
 	     pd_curr.intval >= SMB5_RP3P0_ICL_UA)) {
 		icl_ua = SMB5_RP3P0_ICL_UA;
 		fcc_ua = SMB5_RP3P0_ICL_UA;
-	} else if (usb_type == POWER_SUPPLY_USB_TYPE_DCP) {
+	} else {
 		icl_ua = SMB5_DCP_ICL_UA;
 		fcc_ua = SMB5_DCP_ICL_UA;
-	} else if (usb_type == POWER_SUPPLY_USB_TYPE_CDP) {
-		icl_ua = SMB5_CDP_ICL_UA;
-		fcc_ua = SMB5_CDP_ICL_UA;
-	} else if (snk_stat & SMB5_SNK_RP_1P5_BIT) {
-		icl_ua = SMB5_RP1P5_ICL_UA;
-		fcc_ua = SMB5_RP1P5_ICL_UA;
-	} else {
-		icl_ua = SDP_CURRENT_UA;
-		fcc_ua = SDP_CURRENT_UA;
 	}
 
 	ret = smb5_pd_write_icl(chip, icl_ua / SMB5_ICL_STEP_UA);
@@ -2435,18 +2415,14 @@ static int smb5_pd_restore_icl(struct smb_chip *chip)
 	if (inactive && !smb5_get_usb_present(chip, &present) && present &&
 	    !smb5_get_usb_type(chip, &type) &&
 	    !regmap_read(chip->regmap, chip->base + SMB5_TYPEC_SNK_STATUS, &snk_stat)) {
-		int legacy_ua = smb5_legacy_cable_ua(chip, type, snk_stat);
+		unsigned int port_ua = smb5_data_port_ua(chip, type, snk_stat);
 
-		if (legacy_ua)
-			fallback = legacy_ua > 0 ? legacy_ua : SDP_CURRENT_UA;
+		if (port_ua)
+			fallback = port_ua;
 		else if (snk_stat & SMB5_SNK_RP_3P0_BIT)
 			fallback = SMB5_RP3P0_ICL_UA;
-		else if (type == POWER_SUPPLY_USB_TYPE_DCP)
+		else
 			fallback = SMB5_DCP_ICL_UA;
-		else if (type == POWER_SUPPLY_USB_TYPE_CDP)
-			fallback = SMB5_CDP_ICL_UA;
-		else if (snk_stat & SMB5_SNK_RP_1P5_BIT)
-			fallback = SMB5_RP1P5_ICL_UA;
 	}
 
 	ret = smb5_pd_write_icl(chip, min(pd->previous, fallback / SMB5_ICL_STEP_UA));
