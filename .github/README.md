@@ -5,6 +5,9 @@ A fork of [Triton](https://github.com/QuinceROMs/Triton_kernel_sm8150_oneplus) b
 > [!WARNING]
 > Experimental, and tested on one phone, a GM1901. A custom kernel can leave a phone unable to boot, and you flash it at your own risk. Keep the stock `boot.img` and `dtbo.img` of your ROM on a computer. There are no downloads here, only source code.
 
+> [!NOTE]
+> This branch reverts [`f6ae7b51c`](https://github.com/QuinceROMs/Triton_kernel_sm8150_oneplus/commit/f6ae7b51c) from Triton, which suspends the USB controller without a cable. I suspect that it can damage files in `/data`: it happened on my OnePlus 7 with that commit, and there has been no new damage since the revert. It is one phone and the cause is not proven. The details are in the message of the revert.
+
 This project is not affiliated with OnePlus, Neptune, Triton, QuinceROMs, KernelSU Next or Infinity-X. Please do not report its bugs to them.
 
 ## What this branch adds
@@ -14,23 +17,25 @@ The commits on top of `f7596f705` in `7.3.x-A17` of Triton:
 | Area | Change |
 | --- | --- |
 | Calls | The earpiece works on Infinity-X 4.3. A repeated volume step no longer silences the call |
-| Charging | Plugging in a phone that is off shows the charging screen |
+| Charging | Plugging in a phone that is off shows the charging screen. A PC port is never asked for more current than it can supply, which could drop the USB connection |
 | Vibration | Effects tuned against the stock kernel |
 | Touch | Firmware is only replaced if it is broken. The fingerprint position is right with the screen off |
 | Camera | The phone no longer goes to sleep while the camera is powered. That hung it and left the phone without its front camera until a reboot |
 | Video | The rotator has a fixed device number |
+| KernelSU Next | The kernel interface of the 3.5.0 app (UAPI 7), from the legacy branch of KernelSU Next |
 | Sensors, power | The nodes and values that the Infinity-X services expect. GPU battery limits that follow the overclock |
 | Neptune | 29 commits by 0wnerDied that the original branch does not have, mostly for sleep, Wi-Fi, binder and power |
 | QuinceROMs | Two fixes by Quince that are no longer in their branch |
 
 Triton has taken in other fixes that started here, some of them improved by Quince, so they are no longer separate commits: the netlink rules for mobile data, the color profiles of the OnePlus 7 panel (which [OnePlus 7 Wide AMOLED Gamut](https://github.com/juanmacasado/oneplus-7-wide-amoled-gamut) uses), the fingerprint highlight requested with the screen off, the current limit of USB-A cables, the detection of floating chargers and the clean stop of the video encoder. Triton also has its own fixes for a camera that fails to start and for the restart to fastboot with the alert slider.
 
-Two commits of the original branch are reverted: the one that leaves KernelSU Next out of the build, and the one that forces a 6 GB zram. The GPU overclock to 757 MHz comes from the original branch and is kept.
+Three commits of the original branch are reverted: the USB change in the note above, the one that leaves KernelSU Next out of the build, and the one that forces a 6 GB zram. The GPU overclock to 757 MHz comes from the original branch and is kept.
 
 ## State
 
 - The previous version of this branch, on `3a3b6e536`, is in daily use since 29 December 2026. Calls, mobile data, Wi-Fi, fingerprint, camera, video, vibration, charging and sleep have been checked on the phone with it or with the builds before it.
-- **The current code, on top of Triton, has not run on a phone yet.** What is new in Triton is therefore not confirmed here: the always-on display during sleep, the dim layers, the USB controller that sleeps without a cable, and the audio and USB-C fixes.
+- On top of Triton, with the revert, it has been in use since 31 December 2026. In the first 22 hours there were no file system errors, and sleep without a cable was good.
+- The KernelSU Next 3.5.0 change is from 1 January 2027. Root, modules, susfs and Zygisk work, but it has little use yet.
 - Bluetooth audio and the OnePlus fast charger are not tested. Neither are other models than the GM1901.
 
 ## Building
@@ -64,6 +69,10 @@ fastboot reboot
 ```
 
 To go back, flash the stock pair the same way. A ROM update replaces both, so make them again from the new build.
+
+## KernelSU Next
+
+Use the 3.5.0 app with this kernel. The app and the kernel must have the same interface version, 7 here. If they do not match, the modules are not loaded at boot. Flash the kernel, install the app and open it once, which installs its `ksud`, and only then reboot. To go back to an older kernel, go back to its app the same way. The app shows the kernel driver as v3.4.2 (33337), because the legacy branch has no 3.5.0 of its own.
 
 ## Mobile data on Infinity-X
 
