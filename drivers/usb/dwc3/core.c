@@ -2470,7 +2470,6 @@ static int dwc3_probe(struct platform_device *pdev)
 	struct dwc3_probe_data probe_data = {};
 	struct resource *res;
 	struct dwc3 *dwc;
-	int ret;
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	if (!res) {
@@ -2494,15 +2493,7 @@ static int dwc3_probe(struct platform_device *pdev)
 	probe_data.res = res;
 	probe_data.properties = DWC3_DEFAULT_PROPERTIES;
 
-	ret = dwc3_core_probe(&probe_data);
-	if (ret)
-		return ret;
-
-	/* The glue holds a reference while the port has a data role. */
-	if (dwc->glue_ops && dwc->role_sw)
-		pm_runtime_allow(dwc->dev);
-
-	return 0;
+	return dwc3_core_probe(&probe_data);
 }
 
 void dwc3_core_remove(struct dwc3 *dwc)
