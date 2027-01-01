@@ -22,7 +22,7 @@ The commits on top of `f7596f705` in `7.3.x-A17` of Triton:
 | Touch | Firmware is only replaced if it is broken. The fingerprint position is right with the screen off |
 | Camera | The phone no longer goes to sleep while the camera is powered. That hung it and left the phone without its front camera until a reboot |
 | Video | The rotator has a fixed device number |
-| KernelSU Next | The kernel interface of the 3.5.0 app (UAPI 7), from the legacy branch of KernelSU Next |
+| KernelSU Next | The normal branch of KernelSU Next 3.5.0, in place of the legacy one that Triton carries, with susfs 2.4.0 built in. See [KernelSU Next](#kernelsu-next) |
 | Sensors, power | The nodes and values that the Infinity-X services expect. GPU battery limits that follow the overclock |
 | Neptune | 29 commits by 0wnerDied that the original branch does not have, mostly for sleep, Wi-Fi, binder and power |
 | QuinceROMs | Two fixes by Quince that are no longer in their branch |
@@ -35,7 +35,7 @@ Three commits of the original branch are reverted: the USB change in the note ab
 
 - The previous version of this branch, on `3a3b6e536`, is in daily use since 29 December 2026. Calls, mobile data, Wi-Fi, fingerprint, camera, video, vibration, charging and sleep have been checked on the phone with it or with the builds before it.
 - On top of Triton, with the revert, it has been in use since 31 December 2026. In the first 22 hours there were no file system errors, and sleep without a cable was good.
-- The KernelSU Next 3.5.0 change is from 1 January 2027. Root, modules, susfs and Zygisk work, but it has little use yet.
+- The normal branch of KernelSU Next has been on the phone since 1 January 2027. Root, modules, susfs, Zygisk, SELinux hiding and mobile data work, but it only has a few hours of use. Before that, the same code passed its tests in a virtual machine with the memory and lock checkers of the kernel.
 - Bluetooth audio and the OnePlus fast charger are not tested. Neither are other models than the GM1901.
 
 ## Building
@@ -72,7 +72,21 @@ To go back, flash the stock pair the same way. A ROM update replaces both, so ma
 
 ## KernelSU Next
 
-Use the 3.5.0 app with this kernel. The app and the kernel must have the same interface version, 7 here. If they do not match, the modules are not loaded at boot. Flash the kernel, install the app and open it once, which installs its `ksud`, and only then reboot. To go back to an older kernel, go back to its app the same way. The app shows the kernel driver as v3.4.2 (33337), because the legacy branch has no 3.5.0 of its own.
+This kernel has the normal branch of KernelSU Next 3.5.0. Triton has the legacy one, which is meant for older kernels. The driver comes from [pershoot's `dev-susfs` branch](https://github.com/pershoot/KernelSU-Next/tree/dev-susfs), and its hooks are adapted here to Linux 7.3 and to the built-in susfs.
+
+Use the 3.5.0 app, which shows the driver as v3.5.0 (33808). The app and the kernel must have the same interface version, 7 here. If they do not match, the modules are not loaded at boot. Flash the kernel, install the app and open it once, which installs its `ksud`, and only then reboot. To go back to an older kernel, go back to its app the same way.
+
+What is different from the legacy branch:
+
+- **SELinux hiding is off by default.** The legacy driver had it on. To turn it on and keep it, run this as root and reboot. The first command may answer "Try again", because the change only works from the next boot on:
+
+  ```bash
+  ksud feature set selinux_hide 1
+  ksud feature save
+  ```
+
+- An app that gets root while it is open must be closed and opened again.
+- The `TRY_UMOUNT` option of susfs is not available.
 
 ## Mobile data on Infinity-X
 
@@ -90,7 +104,7 @@ cd scripts/infinityx-mobile-data && zip ../../infinityx-mobile-data.zip module.p
 
 - **0wnerDied**: Neptune, the port of these phones to Linux 7.3
 - **Quince** and the other authors in this history: Triton
-- **KernelSU Next** and **susfs**, by their authors
+- **KernelSU Next** and **susfs**, by their authors, and **pershoot** for the branch that joins them
 - Linux, the Android common kernel, and the GPL sources published by Qualcomm and OnePlus
 
 Commits taken from other branches keep their author, date and message, and name the original commit at the end. If a credit is missing or wrong, please open an issue.
