@@ -34,8 +34,8 @@ Three commits of the original branch are reverted: the USB change in the note ab
 ## State
 
 - The previous version of this branch, on `3a3b6e536`, is in daily use since 29 December 2026. Calls, mobile data, Wi-Fi, fingerprint, camera, video, vibration, charging and sleep have been checked on the phone with it or with the builds before it.
-- On top of Triton, with the revert, it has been in use since 31 December 2026. In the first 22 hours there were no file system errors, and sleep without a cable was good.
-- The normal branch of KernelSU Next has been on the phone since 1 January 2027. Root, modules, susfs, Zygisk, SELinux hiding and mobile data work, but it only has a few hours of use. Before that, the same code passed its tests in a virtual machine with the memory and lock checkers of the kernel.
+- On top of Triton, with the revert, it has been in use since 31 December 2026. There have been no file system errors since then, and sleep without a cable is good.
+- The normal branch of KernelSU Next has been on the phone since 1 January 2027. Root, modules, susfs, Zygisk, SELinux hiding and mobile data work. In the first 19 hours there were no reboots, kernel warnings, file system errors or modem crashes, and a scan of the whole data partition found no new damage. Idle battery use is the same as before the change. The same code also passed its tests in a virtual machine with the memory and lock checkers of the kernel.
 - Bluetooth audio and the OnePlus fast charger are not tested. Neither are other models than the GM1901.
 
 ## Building
